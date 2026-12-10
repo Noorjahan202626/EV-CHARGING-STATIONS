@@ -1,13 +1,15 @@
 import React, { useEffect, useMemo, useState } from "react";
 import "./CompatibilityFilter.css";
 
-// Fallback connector list (used if the API returns none)
+// Fallback connector list matching actual PostgreSQL connector_types catalog
 const CONNECTOR_TYPES = [
-  { id: "TYPE2", code: "Type 2 (AC)", current_type: "AC" },
-  { id: "CCS2", code: "CCS 2 (DC)", current_type: "DC" },
-  { id: "CHADEMO", code: "CHAdeMO", current_type: "DC" },
-  { id: "GBT", code: "GB/T", current_type: "DC" },
-  { id: "15A_SOCKET", code: "15A Socket", current_type: "AC" },
+  { id: 1, code: "CCS2", description: "CCS 2 (DC Fast)", current_type: "DC" },
+  { id: 2, code: "CHADEMO", description: "CHAdeMO (DC Fast)", current_type: "DC" },
+  { id: 3, code: "TYPE2_AC", description: "Type 2 (AC)", current_type: "AC" },
+  { id: 4, code: "BHARAT_AC001", description: "Bharat AC-001 (AC)", current_type: "AC" },
+  { id: 5, code: "BHARAT_DC001", description: "Bharat DC-001 (DC)", current_type: "DC" },
+  { id: 6, code: "LEV_AC", description: "Light EV AC (2W/3W)", current_type: "AC" },
+  { id: 7, code: "LEV_DC", description: "Light EV DC (2W/3W)", current_type: "DC" },
 ];
 
 const getConnectorCurrentType = (ct) => {
@@ -21,6 +23,7 @@ const getConnectorCurrentType = (ct) => {
 };
 
 const VEHICLE_TYPES = [
+  { id: "ALL", label: "All Categories" },
   { id: "2W", label: "2 Wheeler (2W)" },
   { id: "3W", label: "3 Wheeler (3W)" },
   { id: "4W", label: "4 Wheeler (4W)" },
@@ -38,7 +41,6 @@ const getAuthHeaders = () => {
   return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
-// Accepts [..], { vehicles: [..] }, { data: [..] } etc.
 const pickList = (d, key) => {
   if (Array.isArray(d)) return d;
   if (!d || typeof d !== "object") return [];
@@ -46,26 +48,23 @@ const pickList = (d, key) => {
   return Array.isArray(list) ? list : [];
 };
 
-// Matches "GBT", "GB/T", "GB_T", "GB-T 20234" ... in a connector's id or code
-const isGbt = (ct) => /GB[\s/_-]*T/i.test(`${ct.id} ${ct.code}`);
-
 /**
  * CompatibilityFilter – calls `onFiltersChange` with:
  *   vehicleId, vehicleType,
  *   connectorTypeId   – the ONE selected connector id (or null = any)
- *   connectorCode     – its display code, e.g. "CCS 2 (DC)" (or null)
- *   connectorTypeIds  – [connectorTypeId] or [] (kept for older consumers)
+ *   connectorCode     – its display code, e.g. "CCS2" (or null)
+ *   connectorTypeIds  – [connectorTypeId] or []
  *   currentType       – null | "AC" | "DC"
- *   availableOnly
+ *   availableOnly     – boolean
  */
 export default function CompatibilityFilter({ onFiltersChange }) {
   const [vehicles, setVehicles] = useState([]);
   const [connectorTypes, setConnectorTypes] = useState([]);
   const [selectedVehicle, setSelectedVehicle] = useState(null);
   const [selectedConnector, setSelectedConnector] = useState(""); // single id as string, "" = any
-  const [vehicleType, setVehicleType] = useState("2W");
+  const [vehicleType, setVehicleType] = useState("ALL");
   const [currentType, setCurrentType] = useState("ALL");
-  const [availableOnly, setAvailableOnly] = useState(true);
+  const [availableOnly, setAvailableOnly] = useState(false);
 
   const connectorList = connectorTypes.length ? connectorTypes : CONNECTOR_TYPES;
 
@@ -77,12 +76,13 @@ export default function CompatibilityFilter({ onFiltersChange }) {
         const list = pickList(d, "vehicles");
         setVehicles(list);
         if (list.length) {
-          const v = list[0];
+          const v = list.find((x) => x.is_default) || list[0];
           setSelectedVehicle(v.id);
           if (v.category_code) setVehicleType(v.category_code);
-          // A vehicle may list several connectors; the filter takes only one (the first)
           const first = (v.connector_type_ids || [])[0];
-          setSelectedConnector(first != null ? String(first) : "");
+          if (first != null) {
+            setSelectedConnector(String(first));
+          }
         }
       })
       .catch((e) => {
@@ -91,14 +91,18 @@ export default function CompatibilityFilter({ onFiltersChange }) {
       });
   }, []);
 
-  // Load connector catalogue
+  // Load connector catalogue (public)
   useEffect(() => {
     fetch("/api/connector-types", { headers: getAuthHeaders() })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status} ${r.statusText}`))))
-      .then((d) => setConnectorTypes(pickList(d, "connectorTypes")))
+      .then((d) => {
+        const list = pickList(d, "connectorTypes");
+        if (list.length > 0) {
+          setConnectorTypes(list);
+        }
+      })
       .catch((e) => {
         console.warn("Connector types load failed, using fallback list:", e);
-        setConnectorTypes([]);
       });
   }, []);
 
@@ -120,19 +124,16 @@ export default function CompatibilityFilter({ onFiltersChange }) {
   }, [filteredConnectorList, selectedConnector]);
 
   const selectedConnectorObj = useMemo(
-    () => connectorList.find((ct) => String(ct.id) === selectedConnector) || null,
+    () => connectorList.find((ct) => String(ct.id) === String(selectedConnector)) || null,
     [connectorList, selectedConnector]
   );
-
-  // The GB/T connector in the current list (undefined if the database has none)
-  const gbtConnector = useMemo(() => connectorList.find(isGbt), [connectorList]);
 
   // Push filter changes upstream
   useEffect(() => {
     if (!onFiltersChange) return;
     onFiltersChange({
       vehicleId: selectedVehicle,
-      vehicleType,
+      vehicleType: vehicleType === "ALL" ? null : vehicleType,
       connectorTypeId: selectedConnectorObj ? selectedConnectorObj.id : null,
       connectorCode: selectedConnectorObj ? selectedConnectorObj.code : null,
       connectorTypeIds: selectedConnectorObj ? [selectedConnectorObj.id] : [],
@@ -141,24 +142,41 @@ export default function CompatibilityFilter({ onFiltersChange }) {
     });
   }, [selectedVehicle, vehicleType, selectedConnectorObj, currentType, availableOnly, onFiltersChange]);
 
-  const showGbtOnly = () => {
-    if (gbtConnector) setSelectedConnector(String(gbtConnector.id));
+  const handleResetFilters = () => {
+    setSelectedConnector("");
+    setCurrentType("ALL");
+    setAvailableOnly(false);
+    setVehicleType("ALL");
   };
 
   return (
-    <div className="compatibility-filter p-3 border rounded bg-white">
-      <h5 className="mb-3">Compatibility Filter</h5>
+    <div className="compatibility-filter p-3 border rounded bg-white shadow-sm">
+      <div className="d-flex align-items-center justify-content-between mb-3 border-bottom pb-2">
+        <h6 className="mb-0 fw-bold text-dark d-flex align-items-center gap-2">
+          <span>⚡</span> Compatibility Filter
+        </h6>
+        <button
+          type="button"
+          className="btn btn-link btn-sm text-decoration-none p-0 text-muted"
+          onClick={handleResetFilters}
+          style={{ fontSize: "0.78rem" }}
+        >
+          Reset
+        </button>
+      </div>
 
       {/* Vehicle selector */}
       <div className="mb-3">
         {vehicles.length === 0 ? (
-          <div className="text-muted">No vehicle registered</div>
+          <div className="text-muted small">No vehicles registered yet</div>
         ) : (
           <>
-            <label htmlFor="vehicleSelect" className="form-label">My Vehicle</label>
+            <label htmlFor="vehicleSelect" className="form-label small fw-semibold text-muted mb-1">
+              My Vehicle
+            </label>
             <select
               id="vehicleSelect"
-              className="form-select"
+              className="form-select form-select-sm"
               value={selectedVehicle ?? ""}
               onChange={(e) => {
                 const id = Number(e.target.value);
@@ -173,7 +191,7 @@ export default function CompatibilityFilter({ onFiltersChange }) {
             >
               {vehicles.map((v) => (
                 <option key={v.id} value={v.id}>
-                  {`${v.registration_no} · ${v.category_code}`}
+                  {v.registration_no} ({v.category_code || "EV"})
                 </option>
               ))}
             </select>
@@ -181,12 +199,14 @@ export default function CompatibilityFilter({ onFiltersChange }) {
         )}
       </div>
 
-      {/* Vehicle type */}
+      {/* Vehicle category */}
       <div className="mb-3">
-        <label htmlFor="vehicleTypeSelect" className="form-label">Vehicle Type</label>
+        <label htmlFor="vehicleTypeSelect" className="form-label small fw-semibold text-muted mb-1">
+          Vehicle Category
+        </label>
         <select
           id="vehicleTypeSelect"
-          className="form-select"
+          className="form-select form-select-sm"
           value={vehicleType}
           onChange={(e) => setVehicleType(e.target.value)}
         >
@@ -200,31 +220,35 @@ export default function CompatibilityFilter({ onFiltersChange }) {
 
       {/* Current Type (AC / DC) */}
       <div className="mb-3">
-        <label htmlFor="currentType" className="form-label">Current Type</label>
+        <label htmlFor="currentType" className="form-label small fw-semibold text-muted mb-1">
+          Current Type
+        </label>
         <select
           id="currentType"
-          className="form-select"
+          className="form-select form-select-sm"
           value={currentType}
           onChange={(e) => setCurrentType(e.target.value)}
         >
           <option value="ALL">All (AC & DC)</option>
           <option value="AC">AC (Alternating Current)</option>
-          <option value="DC">DC (Direct Current / Fast)</option>
+          <option value="DC">DC (Fast / Direct Current)</option>
         </select>
       </div>
 
-      {/* Connector type: ONE choice only (radio buttons), filtered by Current Type */}
+      {/* Connector type: radio buttons */}
       <div className="mb-3">
         <div className="d-flex justify-content-between align-items-center mb-1">
-          <label className="form-label mb-0">Connector Type</label>
+          <label className="form-label small fw-semibold text-muted mb-0">
+            Connector Type
+          </label>
           {currentType !== "ALL" && (
-            <span className="badge bg-primary-subtle text-primary border" style={{ fontSize: "0.72rem" }}>
+            <span className="badge bg-success-subtle text-success border border-success-subtle" style={{ fontSize: "0.68rem" }}>
               {currentType} only
             </span>
           )}
         </div>
-        <div className="d-flex flex-column gap-1">
-          <div className="form-check">
+        <div className="d-flex flex-column gap-1 mt-1" style={{ maxHeight: "200px", overflowY: "auto" }}>
+          <div className="form-check small">
             <input
               className="form-check-input"
               type="radio"
@@ -233,7 +257,7 @@ export default function CompatibilityFilter({ onFiltersChange }) {
               checked={selectedConnector === ""}
               onChange={() => setSelectedConnector("")}
             />
-            <label className="form-check-label" htmlFor="conn-any">
+            <label className="form-check-label text-dark" htmlFor="conn-any">
               Any {currentType !== "ALL" ? `${currentType} ` : ""}connector
             </label>
           </div>
@@ -245,28 +269,28 @@ export default function CompatibilityFilter({ onFiltersChange }) {
             filteredConnectorList.map((ct) => {
               const ctType = getConnectorCurrentType(ct);
               return (
-                <div className="form-check d-flex align-items-center justify-content-between" key={ct.id}>
+                <div className="form-check d-flex align-items-center justify-content-between small py-1" key={ct.id}>
                   <div>
                     <input
                       className="form-check-input"
                       type="radio"
                       name="connectorType"
                       id={`conn-${ct.id}`}
-                      checked={selectedConnector === String(ct.id)}
+                      checked={String(selectedConnector) === String(ct.id)}
                       onChange={() => setSelectedConnector(String(ct.id))}
                     />
-                    <label className="form-check-label ms-1" htmlFor={`conn-${ct.id}`}>
-                      {ct.description || ct.code}
+                    <label className="form-check-label ms-1 text-dark" htmlFor={`conn-${ct.id}`}>
+                      {ct.code}
                     </label>
                   </div>
                   {ctType && currentType === "ALL" && (
                     <span
-                      className={`badge small ${
+                      className={`badge ${
                         ctType === "DC"
-                          ? "bg-info-subtle text-info-emphasis border border-info-subtle"
-                          : "bg-success-subtle text-success-emphasis border border-success-subtle"
+                          ? "bg-info-subtle text-info border border-info-subtle"
+                          : "bg-success-subtle text-success border border-success-subtle"
                       }`}
-                      style={{ fontSize: "0.68rem", padding: "2px 5px" }}
+                      style={{ fontSize: "0.65rem", padding: "2px 6px" }}
                     >
                       {ctType}
                     </span>
@@ -279,7 +303,7 @@ export default function CompatibilityFilter({ onFiltersChange }) {
       </div>
 
       {/* Availability */}
-      <div className="form-check mb-3">
+      <div className="form-check border-top pt-2 mt-2">
         <input
           className="form-check-input"
           type="checkbox"
@@ -287,7 +311,7 @@ export default function CompatibilityFilter({ onFiltersChange }) {
           checked={availableOnly}
           onChange={(e) => setAvailableOnly(e.target.checked)}
         />
-        <label className="form-check-label" htmlFor="availableOnly">
+        <label className="form-check-label small fw-semibold text-dark" htmlFor="availableOnly">
           Available now only
         </label>
       </div>

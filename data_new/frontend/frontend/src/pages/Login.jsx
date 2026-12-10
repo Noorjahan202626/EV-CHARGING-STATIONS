@@ -43,7 +43,7 @@ export default function Login() {
                 })
             });
 
-            const data = await res.json();
+            const data = await res.json();//React recieves response from backend The backend sends JSON data. The frontend uses .json() to read the response body and convert it into a JavaScript object.
 
             if (!res.ok || !data.ok) {
                 setApiError(data.error || "Login failed. Please check your credentials.");
@@ -53,12 +53,14 @@ export default function Login() {
             // Save authenticated user info and JWT token
             const stored = { ...data.user, token: data.token };
             localStorage.setItem("user", JSON.stringify(stored));
-    // Also store token separately for easy access
-    localStorage.setItem("token", data.token);
-            setSuccessMessage("Login successful! Redirecting to dashboard...");
+            // Also store token separately for easy access
+            localStorage.setItem("token", data.token);
+            const roleUpper = String(data.user?.role || "USER").toUpperCase();
+            const targetPath = roleUpper === "OPERATOR" || roleUpper === "ADMIN" ? "/operator" : "/dashboard";
+            setSuccessMessage("Login successful! Redirecting...");
             setTimeout(() => {
-                navigate("/dashboard");
-            }, 1200);
+                navigate(targetPath);
+            }, 900);
         } catch (err) {
             console.error("Login request error:", err);
             setApiError("Unable to connect to the backend server.");

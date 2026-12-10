@@ -55,6 +55,13 @@ router.get("/stations", async (req, res) => {
         s.status,
         COUNT(DISTINCT c.charger_id)::int AS "totalChargers",
         COUNT(DISTINCT CASE WHEN UPPER(c.status) = 'AVAILABLE' THEN c.charger_id END)::int AS "availableChargers",
+        COUNT(DISTINCT CASE WHEN UPPER(c.status) = 'OCCUPIED' THEN c.charger_id END)::int AS "occupiedChargers",
+        (
+          SELECT COUNT(*)::int
+          FROM waiting_queue_entries wq
+          WHERE wq.station_id = s.station_id
+            AND UPPER(wq.status) IN ('WAITING', 'ASSIGNED')
+        ) AS "queueLength",
         COALESCE(ARRAY_AGG(DISTINCT ct.code) FILTER (WHERE ct.code IS NOT NULL), '{}') AS "connectorTypes",
         COALESCE(ARRAY_AGG(DISTINCT ct.current_type) FILTER (WHERE ct.current_type IS NOT NULL), '{}') AS "currentTypes",
         COALESCE(
@@ -93,6 +100,11 @@ router.get("/stations", async (req, res) => {
         status: r.status || "Unknown",
         totalChargers: r.totalChargers || 0,
         availableChargers: r.availableChargers || 0,
+        occupiedChargers: r.occupiedChargers || 0,
+        queueLength: r.queueLength || 0,
+        loadPercent: r.totalChargers > 0
+          ? Math.round(((r.totalChargers - (r.availableChargers || 0)) / r.totalChargers) * 100)
+          : 0,
         connectorTypes: r.connectorTypes || [],
         currentTypes: r.currentTypes || [],
         connectors: r.connectors || [],

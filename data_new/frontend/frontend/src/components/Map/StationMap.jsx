@@ -42,6 +42,22 @@ function MapFitRadius({ lat, lng, radiusKm }) {
   return null;
 }
 
+// Zooms and fits map bounds to the Dijkstra road route
+function MapFitRoute({ routeCoords }) {
+  const map = useMap();
+  useEffect(() => {
+    if (Array.isArray(routeCoords) && routeCoords.length >= 2) {
+      try {
+        const bounds = L.latLngBounds(routeCoords);
+        map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
+      } catch (err) {
+        console.warn("Could not fit route bounds:", err);
+      }
+    }
+  }, [routeCoords, map]);
+  return null;
+}
+
 // ---------- Icons ----------
 
 const createPinSvg = (fillColor) => `
@@ -242,6 +258,9 @@ export default function StationMap({
   userLocation: externalUserLocation,
   radiusKm: externalRadius,
   onRadiusChange,
+  onStationSelect,
+  selectedStationId,
+  routeData,
 }) {
   // ----- stations -----
   const [fetchedStations, setFetchedStations] = useState([]);
@@ -264,7 +283,13 @@ export default function StationMap({
   const radiusKm = parentControlsRadius ? Number(externalRadius) : internalRadius;
   const [radiusInput, setRadiusInput] = useState(String(radiusKm));
 
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedId, setSelectedId] = useState(selectedStationId ?? null);
+
+  useEffect(() => {
+    if (selectedStationId !== undefined) {
+      setSelectedId(selectedStationId);
+    }
+  }, [selectedStationId]);
 
   const commitRadius = (v) => {
     if (!parentControlsRadius) setInternalRadius(v);
@@ -534,6 +559,7 @@ export default function StationMap({
           <MapContainer center={userLocation} zoom={11} style={{ height: "100%", width: "100%" }}>
             <MapResizer />
             <MapFitRadius lat={userLat} lng={userLng} radiusKm={radiusKm} />
+            {routeData?.coordinates && <MapFitRoute routeCoords={routeData.coordinates} />}
 
             <TileLayer
               attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
@@ -558,7 +584,23 @@ export default function StationMap({
               </Popup>
             </Marker>
 
-            {selected && (
+            {/* Calculated Dijkstra Shortest Path Road Route */}
+            {routeData?.coordinates && routeData.coordinates.length > 0 ? (
+              <Polyline
+                positions={routeData.coordinates}
+                pathOptions={{
+                  color: "#059669", // Emerald green for Dijkstra shortest path
+                  weight: 5,
+                  opacity: 0.9,
+                  lineCap: "round",
+                  lineJoin: "round",
+                }}
+              >
+                <Tooltip permanent direction="center">
+                  🛣️ {routeData.distanceKm} km ({Math.round(routeData.durationMinutes)} mins via Dijkstra)
+                </Tooltip>
+              </Polyline>
+            ) : selected ? (
               <Polyline
                 positions={[userLocation, selected._pos]}
                 pathOptions={{ color: "#2563eb", weight: 3, dashArray: "8, 6" }}
@@ -567,7 +609,7 @@ export default function StationMap({
                   {formatDistance(selected._distKm)}
                 </Tooltip>
               </Polyline>
-            )}
+            ) : null}
 
             {nearby.map((station, i) => {
               const id = station.id != null ? `${station.id}-${i}` : i;
@@ -578,12 +620,15 @@ export default function StationMap({
                   position={station._pos}
                   icon={getStationIcon(getStationColor(station))}
                   eventHandlers={{
-                    click: () => setSelectedId(id),
+                    click: () => {
+                      setSelectedId(id);
+                      onStationSelect?.(station);
+                    },
                     popupclose: () => setSelectedId((cur) => (cur === id ? null : cur)),
                   }}
                 >
                   <Popup>
-                    <div style={{ minWidth: "170px" }}>
+                    <div style={{ minWidth: "185px" }}>
                       <strong className="text-dark">{station.name}</strong>
                       <br />
                       <span className="text-muted small">{station.address}</span>
@@ -600,6 +645,20 @@ export default function StationMap({
                       <br />
                       <strong>Price:</strong>{" "}
                       {displayPrice !== "N/A" ? `₹${displayPrice}/kWh` : "N/A"}
+                      {onStationSelect && (
+                        <div className="mt-2 pt-1 border-top">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-success w-100 py-1 fw-semibold text-white"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onStationSelect(station);
+                            }}
+                          >
+                            ⚡ Select Station for Booking
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </Popup>
                 </Marker>

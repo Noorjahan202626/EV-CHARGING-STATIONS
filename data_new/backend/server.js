@@ -1,5 +1,6 @@
 // backend/server.js
 import express from "express";
+import http from "http";
 import cors from "cors";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
@@ -7,8 +8,19 @@ import { requireAuth } from "./middleware/auth.js";
 import "dotenv/config";
 import { pool } from "./db.js";
 import * as crypto from "crypto";
-import meVehiclesRouter from "./routes/meVehicles.js"; // Adjust path if needed
+import meVehiclesRouter from "./routes/meVehicles.js";
 import stationsRouter from "./routes/stations.js";
+import reservationsRouter from "./routes/reservations.js";
+import routingRouter from "./routes/routing.js";
+import paymentsRouter from "./routes/payments.js";
+import notificationsRouter from "./routes/notifications.js";
+import dashboardRouter from "./routes/dashboard.js";
+import connectorTypesRouter from "./routes/connectorTypes.js";
+import queueRouter from "./routes/queue.js";
+import sessionsRouter from "./routes/sessions.js";
+import operatorRouter from "./routes/operator.js";
+import { startReminderScheduler } from "./utils/reminderScheduler.js";
+import { initWebSocketServer } from "./utils/wsServer.js";
 import { validateIndianVehicleNumber } from "./utils/vehicleValidation.js";
 import { validateEmail } from "./utils/authValidation.js";
 const app = express();
@@ -16,10 +28,19 @@ const app = express();
 app.locals.pool = pool;
 app.use(cors({ origin: ["http://localhost:5173", "http://localhost:5174"] }));
 app.use(express.json());
-app.use(meVehiclesRouter);
+app.use(meVehiclesRouter);// go to the router  folder (handle request there )
 
-// This line properly connects to your newly created routes/stations.js file
+// Connect all API routers
 app.use("/api", stationsRouter);
+app.use(reservationsRouter);
+app.use(routingRouter);
+app.use(paymentsRouter);
+app.use(notificationsRouter);
+app.use(dashboardRouter);
+app.use(connectorTypesRouter);
+app.use(queueRouter);
+app.use(sessionsRouter);
+app.use(operatorRouter);
 
 // Helper functions for secure password hashing using bcrypt
 async function hashPassword(password) {
@@ -62,8 +83,8 @@ app.get("/api/whoami", async (req, res) => {
     }
 });
 
-// GET /api/connector-types
-app.get("/api/connector-types", requireAuth, async (req, res) => {
+// GET /api/connector-types (public catalogue)
+app.get("/api/connector-types", async (req, res) => {
     try {
         // Fetch all connector types from the database with current_type (AC/DC) and description
         const result = await pool.query(
@@ -84,7 +105,7 @@ app.post("/api/register", async (req, res) => {
     const { name, email, password, registrationNo, vehicleType } = req.body;
 
     if (!name?.trim()) return res.status(400).json({ ok: false, error: "Full name is required." });
-    
+
     // Email validation & canonicalization (Gmail-specific & General provider rules)
     const emailValidation = validateEmail(email);
     if (!emailValidation.valid) {
@@ -92,7 +113,7 @@ app.post("/api/register", async (req, res) => {
     }
     const cleanEmail = emailValidation.normalized;
     const canonicalEmail = emailValidation.canonical;
-    
+
     // Password validation: minimum 8 characters, at least one uppercase letter, one digit, and one special character
     const passwordRegex = /^(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
     if (!password || !passwordRegex.test(password)) {
@@ -249,7 +270,7 @@ app.post("/api/login", async (req, res) => {
             email: user.email,
             role: user.role,
         };
-        const token = jwt.sign(payload, process.env.JWT_SECRET_KEY || "dev-secret", { expiresIn: "2h" });
+        const token = jwt.sign(payload, process.env.JWT_SECRET_KEY, { expiresIn: "2h" });
         res.json({
             ok: true,
             message: "Login successful!",
@@ -268,5 +289,10 @@ app.post("/api/login", async (req, res) => {
 });
 
 const PORT = process.env.PORT || 5000;
+const server = http.createServer(app);
+initWebSocketServer(server);
 
-app.listen(PORT, () => console.log(`API running on http://localhost:${PORT}`));
+server.listen(PORT, () => {
+    console.log(`API & WebSocket server running on http://localhost:${PORT}`);
+    startReminderScheduler();
+});

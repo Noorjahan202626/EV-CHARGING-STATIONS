@@ -19,11 +19,7 @@ export function requireAuth(req, res, next) {
   const token = authHeader.split(" ")[1];
 
   try {
-    const payload = jwt.verify(
-      token,
-      process.env.JWT_SECRET_KEY || "dev-secret"
-    );
-
+    const payload = jwt.verify(token, process.env.JWT_SECRET_KEY);
     req.user = payload; // { userId, email, role, iat, exp }
     next();
   } catch (err) {
@@ -33,3 +29,25 @@ export function requireAuth(req, res, next) {
     });
   }
 }
+
+/**
+ * Role-based authorization middleware.
+ */
+export function requireRole(...allowedRoles) {
+  const normalized = allowedRoles.map((r) => String(r).toUpperCase());
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ ok: false, error: "Authentication required" });
+    }
+    const userRole = String(req.user.role || "").toUpperCase();
+    if (!normalized.includes(userRole)) {
+      return res.status(403).json({
+        ok: false,
+        error: "Forbidden: insufficient role permissions"
+      });
+    }
+    next();
+  };
+}
+
+export const requireOperator = requireRole("OPERATOR", "ADMIN");

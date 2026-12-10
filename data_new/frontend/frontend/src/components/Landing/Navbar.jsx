@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "motion/react";
+import NotificationCenter from "../Notifications/NotificationCenter";
+import { clearAuthSession, getValidAuthSession } from "../../utils/authSession";
 
 const links = [
   ["About", "#about"],
@@ -18,8 +20,10 @@ export const Brand = ({ light = false }) => (
 );
 
 export default function Navbar() {
+  const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+  const [session, setSession] = useState(() => getValidAuthSession());
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 12);
@@ -27,6 +31,22 @@ export default function Navbar() {
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
+
+  useEffect(() => {
+    const syncSession = () => setSession(getValidAuthSession());
+    window.addEventListener("storage", syncSession);
+    return () => window.removeEventListener("storage", syncSession);
+  }, []);
+
+  const dashboardPath =
+    session.role === "OPERATOR" || session.role === "ADMIN" ? "/operator" : "/dashboard";
+
+  const handleLogout = () => {
+    clearAuthSession();
+    setSession({ isAuthenticated: false, token: null, user: null, role: "" });
+    setOpen(false);
+    navigate("/login");
+  };
 
   return (
     <motion.header className={`lp-nav ${scrolled ? "scrolled" : ""}`}
@@ -39,8 +59,26 @@ export default function Navbar() {
             {links.map(([t, h]) => <a key={t} href={h}>{t}</a>)}
           </nav>
           <div className="lp-nav-cta">
-            <Link to="/login" className="lp-btn lp-btn-outline lp-btn-sm">Login</Link>
-            <Link to="/register" className="lp-btn lp-btn-solid lp-btn-sm">Register</Link>
+            {session.isAuthenticated ? (
+              <div className="d-flex align-items-center gap-2">
+                <NotificationCenter />
+                <Link to={dashboardPath} className="lp-btn lp-btn-solid lp-btn-sm">
+                  {session.role === "OPERATOR" || session.role === "ADMIN" ? "Operator Panel" : "Dashboard"}
+                </Link>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="lp-btn lp-btn-outline lp-btn-sm"
+                >
+                  Logout
+                </button>
+              </div>
+            ) : (
+              <>
+                <Link to="/login" className="lp-btn lp-btn-outline lp-btn-sm">Login</Link>
+                <Link to="/register" className="lp-btn lp-btn-solid lp-btn-sm">Register</Link>
+              </>
+            )}
           </div>
           <button className="lp-burger" type="button" aria-label="Toggle navigation"
             aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -56,8 +94,21 @@ export default function Navbar() {
               <nav aria-label="Mobile">
                 {links.map(([t, h]) => <a key={t} href={h} onClick={() => setOpen(false)}>{t}</a>)}
                 <div className="lp-mobile-cta">
-                  <Link to="/login" className="lp-btn lp-btn-outline" onClick={() => setOpen(false)}>Login</Link>
-                  <Link to="/register" className="lp-btn lp-btn-solid" onClick={() => setOpen(false)}>Register</Link>
+                  {session.isAuthenticated ? (
+                    <>
+                      <Link to={dashboardPath} className="lp-btn lp-btn-solid" onClick={() => setOpen(false)}>
+                        {session.role === "OPERATOR" || session.role === "ADMIN" ? "Operator Panel" : "Dashboard"}
+                      </Link>
+                      <button type="button" className="lp-btn lp-btn-outline" onClick={handleLogout}>
+                        Logout
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <Link to="/login" className="lp-btn lp-btn-outline" onClick={() => setOpen(false)}>Login</Link>
+                      <Link to="/register" className="lp-btn lp-btn-solid" onClick={() => setOpen(false)}>Register</Link>
+                    </>
+                  )}
                 </div>
               </nav>
             </motion.div>

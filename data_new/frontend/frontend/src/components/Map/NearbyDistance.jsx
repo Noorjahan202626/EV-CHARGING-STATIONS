@@ -48,8 +48,9 @@ function normalizeLocation(loc) {
   return Number.isFinite(lat) && Number.isFinite(lng) ? [lat, lng] : null;
 }
 
-export default function NearbyDistance({ stations, userLocation, radiusKm }) {
+export default function NearbyDistance({ stations, userLocation, radiusKm, onStationSelect, selectedStationId }) {
   const [displayLimit, setDisplayLimit] = useState(PAGE_SIZE);
+  const [sortBy, setSortBy] = useState("distance"); // distance | available | wait | load
 
   // Reset pagination when radius or stations list changes
   useEffect(() => {
@@ -57,7 +58,7 @@ export default function NearbyDistance({ stations, userLocation, radiusKm }) {
   }, [radiusKm, stations]);
 
   // -----------------------------------------------------------------
-  // Compute the filtered list + distance (memoised)
+  // Compute the filtered list + distance + sort (memoised)
   // -----------------------------------------------------------------
   const nearby = useMemo(() => {
     const origin = normalizeLocation(userLocation);
@@ -76,8 +77,22 @@ export default function NearbyDistance({ stations, userLocation, radiusKm }) {
 
     return all
       .filter((s) => s._pos && s._distKm <= radius) // valid coords + inside radius
-      .sort((a, b) => a._distKm - b._distKm); // nearest first
-  }, [stations, userLocation, radiusKm]);
+      .sort((a, b) => {
+        if (sortBy === "available") {
+          const diff = (Number(b.availableChargers) || 0) - (Number(a.availableChargers) || 0);
+          return diff !== 0 ? diff : a._distKm - b._distKm;
+        }
+        if (sortBy === "wait") {
+          const diff = (Number(a.queueLength) || 0) - (Number(b.queueLength) || 0);
+          return diff !== 0 ? diff : a._distKm - b._distKm;
+        }
+        if (sortBy === "load") {
+          const diff = (Number(a.loadPercent) || 0) - (Number(b.loadPercent) || 0);
+          return diff !== 0 ? diff : a._distKm - b._distKm;
+        }
+        return a._distKm - b._distKm;
+      });
+  }, [stations, userLocation, radiusKm, sortBy]);
 
   // Track co-located stations sharing coordinates
   const { uniqueLocationsCount, coLocatedKeys } = useMemo(() => {
@@ -113,11 +128,26 @@ export default function NearbyDistance({ stations, userLocation, radiusKm }) {
             ({normalizeLocation(userLocation) ? `${nearby.length} total` : "Waiting for location..."})
           </span>
         </h5>
-        {nearby.length > displayLimit && (
-          <span className="badge bg-secondary">
-            Showing top {visibleStations.length} of {nearby.length}
-          </span>
-        )}
+        <div className="d-flex align-items-center gap-2 flex-wrap">
+          <label htmlFor="stationSortSelect" className="small text-muted mb-0">Sort by:</label>
+          <select
+            id="stationSortSelect"
+            className="form-select form-select-sm"
+            style={{ width: "auto" }}
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+          >
+            <option value="distance">Nearest Station</option>
+            <option value="available">Most Available Chargers</option>
+            <option value="wait">Shortest Waiting Time</option>
+            <option value="load">Lowest Load</option>
+          </select>
+          {nearby.length > displayLimit && (
+            <span className="badge bg-secondary">
+              Showing top {visibleStations.length} of {nearby.length}
+            </span>
+          )}
+        </div>
       </div>
 
       {hasSharedLocations && (
@@ -179,6 +209,17 @@ export default function NearbyDistance({ stations, userLocation, radiusKm }) {
                     <strong>Chargers:</strong> {st.availableChargers ?? 0} / {st.totalChargers ?? 0} free
                   </span>
                 </div>
+                {onStationSelect && (
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${selectedStationId === (st.id ?? st._id) ? "btn-success" : "btn-outline-primary"}`}
+                      onClick={() => onStationSelect(st)}
+                    >
+                      {selectedStationId === (st.id ?? st._id) ? "✓ Station Selected" : "⚡ Select Station for Booking"}
+                    </button>
+                  </div>
+                )}
               </div>
               <span className="badge bg-primary rounded-pill px-3 py-2">
                 {fmtDistance(st._distKm)}

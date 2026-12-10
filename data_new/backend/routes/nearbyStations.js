@@ -41,7 +41,7 @@ router.get("/api/stations/nearby", requireAuth, async (req, res) => {
       compatibleIds = compRes.rows.map((r) => r.connector_type_id);
     }
 
-    // Build base query with bounding box
+    // Build base query with bounding box search area radius code ..
     const latDeg = radius / 111.0;
     const lngDeg = radius / (111.0 * Math.cos((latNum * Math.PI) / 180));
 
@@ -55,6 +55,11 @@ router.get("/api/stations/nearby", requireAuth, async (req, res) => {
       lngNum + lngDeg     // $6: max lng
     ];
     let idx = 7;
+    /*Find stations inside the approximate search area.
+Calculate the actual distance from the user to each station.
+Get charger details belonging to each station.
+Get connector information for each charger.
+Check whether each charger is currently free or occupied.*/
 
     let sql = `WITH filtered AS (\n` +
       ` SELECT s.*, \n` +

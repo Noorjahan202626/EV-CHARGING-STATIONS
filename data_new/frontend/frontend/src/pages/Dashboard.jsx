@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Link } from "react-router-dom";
 import CompatibilityFilter from "../components/Map/CompatibilityFilter";
 import StationMap from "../components/Map/StationMap";
 import NearbyDistance from "../components/Map/NearbyDistance.jsx";
+import DashboardLayout from "../components/Layout/DashboardLayout.jsx";
+import { getValidAuthSession } from "../utils/authSession.js";
 
 // Set to false once everything works
 const DEBUG = true;
@@ -38,7 +40,7 @@ const connectorTokens = (c) => {
 
 export default function Dashboard() {
   const navigate = useNavigate();
-  const user = localStorage.getItem("user");
+  const { isAuthenticated } = getValidAuthSession();
 
   const [filter, setFilter] = useState(null);
   const [stations, setStations] = useState([]);
@@ -51,8 +53,8 @@ export default function Dashboard() {
 
   // Redirect if not logged in
   useEffect(() => {
-    if (!user) navigate("/login");
-  }, [user, navigate]);
+    if (!isAuthenticated) navigate("/login");
+  }, [isAuthenticated, navigate]);
 
   // Get the user's location once
   useEffect(() => {
@@ -177,52 +179,72 @@ export default function Dashboard() {
     });
   }, [stations, filter]);
 
+  const handleStationBookingSelect = (station) => {
+    navigate("/booking", { state: { selectedStation: station } });
+  };
+
   return (
-    <div className="container my-4">
-      <h2 className="mb-3">EV Charging Stations</h2>
-
-      {stationsError && (
-        <div className="alert alert-danger">Could not load stations: {stationsError}</div>
-      )}
-
-      <div className="d-flex" style={{ minHeight: "500px" }}>
-        <div style={{ width: "260px", flexShrink: 0 }}>
-          <CompatibilityFilter onFiltersChange={setFilter} />
+    <DashboardLayout>
+      <div className="container-fluid my-2">
+        <div className="d-flex align-items-center justify-content-between mb-3 flex-wrap gap-2">
+          <div>
+            <h2 className="mb-1 fw-bold text-dark">EV Charging Stations</h2>
+            <p className="text-muted mb-0 small">
+              Explore public charging networks, filter by connector type, and calculate Dijkstra shortest routes.
+            </p>
+          </div>
+          <div>
+            <Link to="/booking" className="btn btn-success fw-bold px-3 py-2 shadow-sm">
+              ⚡ Book a Charger
+            </Link>
+          </div>
         </div>
 
-        <div className="flex-grow-1" style={{ minWidth: 0 }}>
-          <div className="map-wrapper" style={{ width: "100%" }}>
-            {/* Stations are already filtered above, so `filter` is not passed to the map */}
-            <StationMap
-              stationsData={filteredStations}
+        {stationsError && (
+          <div className="alert alert-danger">Could not load stations: {stationsError}</div>
+        )}
+
+        <div className="d-flex flex-column flex-lg-row gap-3" style={{ minHeight: "500px" }}>
+          <div style={{ width: "100%", maxWidth: "280px", flexShrink: 0 }}>
+            <CompatibilityFilter onFiltersChange={setFilter} />
+          </div>
+
+          <div className="flex-grow-1" style={{ minWidth: 0 }}>
+            <div className="map-wrapper" style={{ width: "100%" }}>
+              {/* Stations are already filtered above, so `filter` is not passed to the map */}
+              <StationMap
+                stationsData={filteredStations}
+                userLocation={userLocation}
+                radiusKm={radiusKm}
+                onRadiusChange={setRadiusKm}
+                onStationSelect={handleStationBookingSelect}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-4" style={{ width: "100%" }}>
+          {locationError && <div className="alert alert-warning">{locationError}</div>}
+          {locationLoading ? (
+            <div className="text-muted py-2 d-flex align-items-center">
+              <span className="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
+              Detecting your location...
+            </div>
+          ) : loadingStations ? (
+            <div className="text-muted py-2 d-flex align-items-center">
+              <span className="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
+              Loading stations near you...
+            </div>
+          ) : (
+            <NearbyDistance
+              stations={filteredStations}
               userLocation={userLocation}
               radiusKm={radiusKm}
-              onRadiusChange={setRadiusKm}
+              onStationSelect={handleStationBookingSelect}
             />
-          </div>
+          )}
         </div>
       </div>
-
-      <div className="mt-4" style={{ width: "100%" }}>
-        {locationError && <div className="alert alert-warning">{locationError}</div>}
-        {locationLoading ? (
-          <div className="text-muted py-2 d-flex align-items-center">
-            <span className="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
-            Detecting your location...
-          </div>
-        ) : loadingStations ? (
-          <div className="text-muted py-2 d-flex align-items-center">
-            <span className="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
-            Loading stations near you...
-          </div>
-        ) : (
-          <NearbyDistance
-            stations={filteredStations}
-            userLocation={userLocation}
-            radiusKm={radiusKm}
-          />
-        )}
-      </div>
-    </div>
+    </DashboardLayout>
   );
 }
