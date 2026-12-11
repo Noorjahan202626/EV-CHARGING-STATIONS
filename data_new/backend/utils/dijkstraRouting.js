@@ -12,18 +12,7 @@
  * identifies unreachable stations, and ranks candidate stations by shortest path.
  */
 
-// Haversine formula helper for calculating edge weights between road vertices
-function haversineDistanceKm(lat1, lon1, lat2, lon2) {
-  const R = 6371; // Earth's mean radius in km
-  const toRad = (deg) => (deg * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return R * c;
-}
+import { haversineKm } from "./geo.js";
 
 // Min-Heap Priority Queue for Dijkstra's Algorithm
 export class PriorityQueue {
@@ -369,7 +358,7 @@ export async function calculateDijkstraRoutes(origin, stations = []) {
                   label: step.name || "Road Junction"
                 });
 
-                const distKm = haversineDistanceKm(
+                const distKm = haversineKm(
                   graph.vertices.get(lastNodeId).lat,
                   graph.vertices.get(lastNodeId).lng,
                   intLat,
@@ -385,7 +374,7 @@ export async function calculateDijkstraRoutes(origin, stations = []) {
           }
 
           // Connect the final intersection to the target station
-          const finalDist = haversineDistanceKm(
+          const finalDist = haversineKm(
             graph.vertices.get(lastNodeId).lat,
             graph.vertices.get(lastNodeId).lng,
             stLat,
@@ -444,7 +433,7 @@ export async function calculateDijkstraRoutes(origin, stations = []) {
  * Dijkstra's algorithm always has authentic road network geometry and intersections to traverse.
  */
 function buildRealisticRoadGraph(graph, originId, targetId, lat1, lon1, lat2, lon2, stationKey) {
-  const directKm = haversineDistanceKm(lat1, lon1, lat2, lon2);
+  const directKm = haversineKm(lat1, lon1, lat2, lon2);
   
   // Real roads have a circuity factor of ~1.22 to 1.35 compared to straight line
   const circuity = 1.28;

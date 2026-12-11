@@ -106,13 +106,12 @@ app.post("/api/register", async (req, res) => {
 
     if (!name?.trim()) return res.status(400).json({ ok: false, error: "Full name is required." });
 
-    // Email validation & canonicalization (Gmail-specific & General provider rules)
+    // Email validation (Gmail-specific & General provider rules)
     const emailValidation = validateEmail(email);
     if (!emailValidation.valid) {
         return res.status(400).json({ ok: false, error: emailValidation.error });
     }
     const cleanEmail = emailValidation.normalized;
-    const canonicalEmail = emailValidation.canonical;
 
     // Password validation: minimum 8 characters, at least one uppercase letter, one digit, and one special character
     const passwordRegex = /^(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
@@ -135,8 +134,8 @@ app.post("/api/register", async (req, res) => {
     const client = await pool.connect();
     try {
         const emailCheck = await client.query(
-            "SELECT user_id FROM users WHERE canonical_email = $1 OR LOWER(email) = LOWER($2)",
-            [canonicalEmail, cleanEmail]
+            "SELECT user_id FROM users WHERE LOWER(email) = LOWER($1)",
+            [cleanEmail]
         );
         if (emailCheck.rows.length > 0) {
             return res.status(409).json({ ok: false, error: "An account with this email address already exists." });
@@ -167,10 +166,10 @@ app.post("/api/register", async (req, res) => {
         await client.query("BEGIN");
 
         const userInsert = await client.query(
-            `INSERT INTO users (name, email, canonical_email, password_hash, role)
-             VALUES ($1, $2, $3, $4, 'USER')
-             RETURNING user_id, name, email, canonical_email, role`,
-            [name.trim(), cleanEmail, canonicalEmail, passwordHash]
+            `INSERT INTO users (name, email, password_hash, role)
+             VALUES ($1, $2, $3, 'USER')
+             RETURNING user_id, name, email, role`,
+            [name.trim(), cleanEmail, passwordHash]
         );
         const newUser = userInsert.rows[0];
 
@@ -213,10 +212,8 @@ app.post("/api/register", async (req, res) => {
         await client.query("ROLLBACK");
         if (err.code === "23505") {
             if (
-                err.constraint === "users_canonical_email_unique" ||
                 err.constraint === "users_email_key" ||
-                err.detail?.includes("email") ||
-                err.detail?.includes("canonical_email")
+                err.detail?.includes("email")
             ) {
                 return res.status(409).json({ ok: false, error: "An account with this email address already exists." });
             }
@@ -244,15 +241,14 @@ app.post("/api/login", async (req, res) => {
         return res.status(400).json({ ok: false, error: emailValidation.error });
     }
     const cleanEmail = emailValidation.normalized;
-    const canonicalEmail = emailValidation.canonical;
 
     try {
         const result = await pool.query(
-            `SELECT user_id, name, email, canonical_email, password_hash, role 
+            `SELECT user_id, name, email, password_hash, role 
              FROM users 
-             WHERE canonical_email = $1 OR LOWER(email) = LOWER($2)
+             WHERE LOWER(email) = LOWER($1)
              LIMIT 1`,
-            [canonicalEmail, cleanEmail]
+            [cleanEmail]
         );
 
         if (result.rows.length === 0) {
