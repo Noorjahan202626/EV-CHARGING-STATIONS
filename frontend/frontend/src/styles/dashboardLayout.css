@@ -1,0 +1,45 @@
+.dashboard-root {
+  display: flex;
+  min-height: 100vh;
+  background: var(--ev-bg);
+}
+
+.dashboard-main {
+  flex: 1;
+  min-width: 0;
+  padding: 28px clamp(18px, 3vw, 42px);
+  overflow-y: auto;
+}
+
+.dashboard-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding-bottom: 22px;
+  margin-bottom: 28px;
+  border-bottom: 1px solid var(--ev-border);
+}
+
+.dashboard-heading { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.dashboard-eyebrow { margin: 0 0 5px; color: var(--ev-primary); font-size: .72rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
+.dashboard-heading h1 { margin: 0; font-size: clamp(1.45rem, 2.4vw, 2rem); color: var(--ev-primary-900); }
+.dashboard-subtitle { margin: 5px 0 0; color: var(--ev-muted); font-size: .9rem; }
+.dashboard-actions { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+.dashboard-book-button { display: inline-flex; align-items: center; gap: 7px; padding: 10px 14px; border-radius: 11px; color: #fff; background: var(--ev-gradient); box-shadow: 0 7px 16px -9px rgba(4, 120, 87, .65); font-size: .86rem; font-weight: 700; text-decoration: none; transition: transform .15s ease; }
+.dashboard-book-button:hover { color: #fff; transform: translateY(-1px); }
+.dashboard-user { display: flex; align-items: center; gap: 9px; padding-left: 12px; border-left: 1px solid var(--ev-border); color: var(--ev-text); font-size: .86rem; font-weight: 700; }
+.dashboard-avatar { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: #fff; background: var(--ev-primary-900); }
+.mobile-menu-button { display: none; width: 42px; height: 42px; border: 1px solid var(--ev-border); border-radius: 11px; background: #fff; color: var(--ev-primary-900); font-size: 1.35rem; }
+
+@media (max-width: 767.98px) {
+  .dashboard-main { padding: 18px 14px 28px; }
+  .dashboard-header { align-items: flex-start; margin-bottom: 20px; padding-bottom: 18px; }
+  .mobile-menu-button { display: inline-grid; place-items: center; flex: none; }
+  .dashboard-subtitle { font-size: .82rem; }
+  .dashboard-actions { gap: 7px; }
+  .dashboard-book-button { width: 42px; height: 42px; justify-content: center; padding: 0; }
+  .dashboard-book-button span, .dashboard-user span { display: none; }
+  .dashboard-user { padding-left: 0; border-left: 0; }
+  .dashboard-actions > .position-relative { display: none; }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "backend",
+  "version": "1.0.0",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch server.js",
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "check": "node --check server.js && node --check routes/osEngine.js && node --check routes/reservations.js && node --check routes/queue.js && node --check routes/operator.js && node --check routes/sessions.js && node --check utils/reminderScheduler.js && node --check os-engine/apiRouter.js && node --check os-engine/bookingLock.js && node --check os-engine/engine.js && node --check os-engine/transactionPolicy.js && node --check os-engine/queuePolicy.js && node --check os-engine/scheduler.js && node --check os-engine/resourceManager.js && node --check os-engine/synchronization.js && node --check os-engine/workerPool.js && node --check os-engine/worker.js && node --check utils/queueService.js && node --check utils/wsServer.js"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "bcrypt": "^6.0.0",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "pg": "^8.23.1",
+    "ws": "^8.23.0"
+  }
+}
