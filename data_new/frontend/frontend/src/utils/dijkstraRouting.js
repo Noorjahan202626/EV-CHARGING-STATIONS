@@ -12,17 +12,7 @@
  * identifies unreachable stations, and ranks candidate stations by shortest path.
  */
 
-function haversineDistanceKm(lat1, lon1, lat2, lon2) {
-  const R = 6371;
-  const toRad = (deg) => (deg * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return R * c;
-}
+import { haversineKm } from "./geo";
 
 export class PriorityQueue {
   constructor() {
@@ -314,7 +304,7 @@ export async function calculateDijkstraRoute(origin, destination) {
 
               graph.addVertex(intNodeId, { lat: intLat, lng: intLng, label: step.name || "Intersection" });
 
-              const distKm = haversineDistanceKm(
+              const distKm = haversineKm(
                 graph.vertices.get(lastNode).lat,
                 graph.vertices.get(lastNode).lng,
                 intLat,
@@ -328,7 +318,7 @@ export async function calculateDijkstraRoute(origin, destination) {
           }
         }
 
-        const finalDist = haversineDistanceKm(
+        const finalDist = haversineKm(
           graph.vertices.get(lastNode).lat,
           graph.vertices.get(lastNode).lng,
           destLat,
@@ -344,7 +334,7 @@ export async function calculateDijkstraRoute(origin, destination) {
 
   // 2. Realistic road network fallback if external service is offline
   if (!routeFetched) {
-    const directKm = haversineDistanceKm(originLat, originLng, destLat, destLng);
+    const directKm = haversineKm(originLat, originLng, destLat, destLng);
     const circuity = 1.28;
     const roadDistKm = directKm * circuity;
     const stepsCount = Math.max(3, Math.min(8, Math.ceil(directKm / 1.2)));

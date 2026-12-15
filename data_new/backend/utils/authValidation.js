@@ -3,43 +3,6 @@
 const GMAIL_DOMAINS = new Set(["gmail.com", "googlemail.com"]);
 
 /**
- * Canonicalizes an email address.
- * For Gmail and Googlemail addresses:
- * - Convert to lowercase.
- * - Normalize domain to gmail.com.
- * - Remove everything after the first '+' in the username.
- * - Remove periods (.) from the username.
- *
- * Examples:
- *   rahul.kumar@gmail.com    -> rahulkumar@gmail.com
- *   rahulkumar+1@gmail.com   -> rahulkumar@gmail.com
- *   rahulkumar@googlemail.com-> rahulkumar@gmail.com
- *
- * For non-Gmail providers:
- * - Only trim whitespace and convert to lowercase (preserves dots and plus tags).
- */
-export function canonicalizeEmail(email) {
-  if (!email || typeof email !== "string") return "";
-  const trimmed = email.trim().toLowerCase();
-  const atIndex = trimmed.lastIndexOf("@");
-  if (atIndex <= 0 || atIndex === trimmed.length - 1) return trimmed;
-
-  const localPart = trimmed.slice(0, atIndex);
-  let domain = trimmed.slice(atIndex + 1);
-
-  if (GMAIL_DOMAINS.has(domain)) {
-    domain = "gmail.com";
-    // Strip plus alias (everything after the first '+')
-    const baseLocal = localPart.split("+")[0];
-    // Remove periods
-    const cleanLocal = baseLocal.replace(/\./g, "");
-    return `${cleanLocal}@${domain}`;
-  }
-
-  return `${localPart}@${domain}`;
-}
-
-/**
  * Validates an email address.
  * If the email domain is Gmail/Googlemail, applies strict Gmail validation rules.
  * For other providers (Outlook, Yahoo, college/company domains), applies general email validation.
@@ -134,12 +97,9 @@ function validateGmailAddress(rawLocalPart, domain) {
     };
   }
 
-  const canonical = canonicalizeEmail(`${rawLocalPart}@${domain}`);
-
   return {
     valid: true,
     normalized: `${rawLocalPart}@${domain}`,
-    canonical,
     provider: "gmail"
   };
 }
@@ -191,12 +151,9 @@ function validateGeneralEmailAddress(rawLocalPart, domain) {
     };
   }
 
-  const canonical = canonicalizeEmail(`${rawLocalPart}@${domain}`);
-
   return {
     valid: true,
     normalized: `${rawLocalPart}@${domain}`,
-    canonical,
     provider: "general"
   };
 }

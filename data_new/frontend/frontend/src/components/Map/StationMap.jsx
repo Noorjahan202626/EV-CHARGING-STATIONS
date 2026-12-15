@@ -12,6 +12,7 @@ import {
 } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { haversineKm } from "./mapUtils";
 
 const DEFAULT_RADIUS = 5;
 const PRESET_DISTANCES = [2, 5, 10];
@@ -148,17 +149,6 @@ const normalizeLocation = (loc) => {
   const lat = Number(Array.isArray(loc) ? loc[0] : loc.lat ?? loc.latitude);
   const lng = Number(Array.isArray(loc) ? loc[1] : loc.lng ?? loc.lon ?? loc.longitude);
   return Number.isFinite(lat) && Number.isFinite(lng) ? [lat, lng] : null;
-};
-
-const haversineKm = ([lat1, lon1], [lat2, lon2]) => {
-  const R = 6371;
-  const toRad = (d) => (d * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(a));
 };
 
 const formatDistance = (km) => (km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(2)} km`);

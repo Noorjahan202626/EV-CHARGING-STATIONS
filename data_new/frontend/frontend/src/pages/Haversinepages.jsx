@@ -2,41 +2,21 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import styles from './HaversinePage.module.css'
+import { assertValidCoords, haversineKmChecked } from '../utils/geo'
 
 /* ══════════════════════════════════════════════════
-   Haversine calculation logic & self-checks
+   Haversine self-checks
    ══════════════════════════════════════════════════ */
-const R = 6371
-const toRad = d => d * Math.PI / 180
-
-function validate(lat, lng) {
-    if (
-        typeof lat !== 'number' || typeof lng !== 'number' ||
-        isNaN(lat) || isNaN(lng) ||
-        lat < -90 || lat > 90 || lng < -180 || lng > 180
-    ) throw new RangeError('Invalid coordinates')
-}
-
-function haversineKm(a, b, c, d) {
-    validate(a, b); validate(c, d)
-    const dLat = toRad(c - a), dLng = toRad(d - b)
-    let h =
-        Math.pow(Math.sin(dLat / 2), 2) +
-        Math.cos(toRad(a)) * Math.cos(toRad(c)) * Math.pow(Math.sin(dLng / 2), 2)
-    h = Math.min(1, Math.max(0, h))
-    return R * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h))
-}
-
 const CHECKS_RESULTS = (() => {
     const tests = [
         ['Same point gives 0 km',
-            () => haversineKm(15.36, 75.12, 15.36, 75.12) === 0],
+            () => haversineKmChecked(15.36, 75.12, 15.36, 75.12) === 0],
         ['1° of latitude ≈ 111.19 km',
-            () => Math.abs(haversineKm(0, 0, 1, 0) - 111.19) < 0.01],
+            () => Math.abs(haversineKmChecked(0, 0, 1, 0) - 111.19) < 0.01],
         ['London to Paris ≈ 343.5 km',
-            () => Math.abs(haversineKm(51.5074, -0.1278, 48.8566, 2.3522) - 343.5) < 1],
+            () => Math.abs(haversineKmChecked(51.5074, -0.1278, 48.8566, 2.3522) - 343.5) < 1],
         ['Latitude 95 is rejected',
-            () => { try { haversineKm(95, 0, 0, 0); return false } catch (e) { return e instanceof RangeError } }],
+            () => { try { haversineKmChecked(95, 0, 0, 0); return false } catch (e) { return e instanceof RangeError } }],
     ]
     return tests.map(([label, fn]) => {
         let ok
@@ -350,7 +330,7 @@ export default function HaversinePage() {
         setIsLoading(true)
 
         try {
-            validate(latN, lngN)
+            assertValidCoords(latN, lngN)
             if (isNaN(radN) || radN <= 0) throw new RangeError('Radius must be greater than 0 km.')
         } catch (e) {
             setIsLoading(false)
@@ -363,7 +343,7 @@ export default function HaversinePage() {
         }
 
         try {
-            const response = await fetch(`/api/stations/nearby?lat=${encodeURIComponent(latN)}&lng=${encodeURIComponent(lngN)}&radius=${encodeURIComponent(radN)}`)
+            const response = await fetch(`/api/stations?lat=${encodeURIComponent(latN)}&lng=${encodeURIComponent(lngN)}&radius=${encodeURIComponent(radN)}`)
             if (response.ok) {
                 const data = await response.json()
                 console.log('API raw response:', data)
@@ -379,7 +359,7 @@ export default function HaversinePage() {
                         // Use the server's distance if present, otherwise compute it here
                         let dist = Number(s.distanceKm ?? s.distance_km ?? s.distance)
                         if (!Number.isFinite(dist) && Number.isFinite(sLat) && Number.isFinite(sLng)) {
-                            try { dist = haversineKm(latN, lngN, sLat, sLng) } catch { dist = NaN }
+                            try { dist = haversineKmChecked(latN, lngN, sLat, sLng) } catch { dist = NaN }
                         }
 
                         const free = Number(s.freeChargers ?? s.free_chargers ?? 0)
