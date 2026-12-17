@@ -12,8 +12,9 @@ export default defineConfig({
         target: 'http://127.0.0.1:5000', // IPv4 on purpose: avoids localhost -> ::1 timeouts
         changeOrigin: true,
         secure: false,
-        timeout: 15000, // client -> proxy timeout (ms)
-        proxyTimeout: 15000, // proxy -> backend timeout (ms)
+        // Routing may need to wait for OSRM and OpenStreetMap Overpass responses.
+        timeout: 75000, // client -> proxy timeout (ms)
+        proxyTimeout: 75000, // proxy -> backend timeout (ms)
         configure: (proxy) => {
           proxy.on('error', (err, req) => {
             console.log(`[proxy error] ${req.url} -> ${err.code || err.message}`);

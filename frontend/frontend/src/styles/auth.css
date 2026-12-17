@@ -12,6 +12,12 @@
 .auth-form { display: grid; gap: 1.1rem; }
 .auth-foot { text-align: center; color: var(--ev-muted); font-size: .92rem; margin-top: 1.4rem; }
 .auth-foot a { font-weight: 600; text-decoration: none; }
+.login-mode-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: .25rem; padding: .25rem; margin: 0 0 1.25rem; border-radius: 12px; background: #eef2f0; }
+.login-mode-toggle button { min-height: 42px; border: 0; border-radius: 9px; background: transparent; color: #46534c; font-weight: 700; }
+.login-mode-toggle button.active { color: #fff; background: #0f8a5f; box-shadow: 0 2px 7px rgba(15, 138, 95, .2); }
+.operator-password-wrap { position: relative; }
+.operator-password-wrap .ev-input { padding-right: 3rem; }
+.operator-password-toggle { position: absolute; top: 50%; right: .75rem; transform: translateY(-50%); border: 0; background: none; color: #516159; }
 .auth-notice { display: flex; gap: .6rem; padding: .85rem 1rem; border-radius: 12px; font-size: .88rem; background: #fbf0d7; color: #7a5506; }
 .auth-back { color: var(--ev-muted); text-decoration: none; font-size: .9rem; display: inline-flex; gap: .4rem; align-items: center; margin-bottom: 1.5rem; }
 @media (max-width: 899.98px) { .auth-page { grid-template-columns: 1fr; } .auth-aside { display: none; } }

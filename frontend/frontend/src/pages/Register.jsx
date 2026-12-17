@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import AuthLayout from "../components/Auth/AuthLayout";
 import Field from "../components/Auth/Field";
 import { validateIndianVehicleNumber } from "../utils/vehicleValidation";
@@ -7,11 +7,14 @@ import { validateEmail } from "../utils/authValidation";
 
 export default function Register() {
     const navigate = useNavigate();
+    const [searchParams] = useSearchParams();
+    const [mode, setMode] = useState(searchParams.get("role")?.toUpperCase() === "OPERATOR" ? "OPERATOR" : "USER");
     const [form, setForm] = useState({
         name: "",
         email: "",
         password: "",
         confirm: "",
+        stationId: "",
         registrationNo: "",
         vehicleType: ""
     });
@@ -69,19 +72,18 @@ export default function Register() {
             err.password = "Password must have min 8 characters, 1 capital letter, 1 digit, and 1 special character.";
         }
 
-        if (form.confirm !== form.password) {
+        if (mode === "USER" && form.confirm !== form.password) {
             err.confirm = "Passwords do not match.";
         }
 
         // Vehicle details validation (Indian RTO & BH series)
-        const regCheck = validateIndianVehicleNumber(form.registrationNo);
-        if (!regCheck.valid) {
-            err.registrationNo = regCheck.error;
-        }
+        const regCheck = mode === "USER" ? validateIndianVehicleNumber(form.registrationNo) : { valid: true, normalized: "" };
+        if (mode === "USER" && !regCheck.valid) err.registrationNo = regCheck.error;
 
-        if (!form.vehicleType) {
+        if (mode === "USER" && !form.vehicleType) {
             err.vehicleType = "Please select your vehicle type.";
         }
+        if (mode === "OPERATOR" && !/^\d+$/.test(form.stationId.trim())) err.stationId = "Enter a valid numeric Station ID.";
 
         setErrors(err);
 
@@ -90,17 +92,21 @@ export default function Register() {
         // Connect to registration API
         setLoading(true);
         try {
-            const response = await fetch("/api/register", {
+            const isOperator = mode === "OPERATOR";
+            const response = await fetch(isOperator ? "/api/operator/register" : "/api/register", {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json"
                 },
                 body: JSON.stringify({
+                    ...(isOperator ? { stationId: form.stationId.trim() } : {}),
                     name: form.name.trim(),
                     email: emailCheck.normalized || form.email.trim().toLowerCase(),
                     password: form.password,
-                    registrationNo: regCheck.normalized || form.registrationNo.trim().toUpperCase(),
-                    vehicleType: form.vehicleType
+                    ...(!isOperator ? {
+                        registrationNo: regCheck.normalized || form.registrationNo.trim().toUpperCase(),
+                        vehicleType: form.vehicleType
+                    } : {})
                 })
             });
 
@@ -120,11 +126,7 @@ export default function Register() {
             }
 
             // Save registered details to display on screen
-            setRegisteredUser({
-                ...data.user,
-                vehicle: data.vehicle,
-                vehicleType: form.vehicleType
-            });
+            setRegisteredUser({ ...data.user, role: data.user?.role || (isOperator ? "OPERATOR" : "USER"), stationId: data.stationId, vehicle: data.vehicle, vehicleType: form.vehicleType });
         } catch (err) {
             console.error("Network or server error:", err);
             setApiError("Unable to connect to the server. Please check your backend is running.");
@@ -138,10 +140,10 @@ export default function Register() {
         return (
             <AuthLayout
                 title="Registration Successful!"
-                subtitle="Your account and vehicle have been registered successfully."
+                subtitle={registeredUser.role === "OPERATOR" ? "Your operator account has been registered and linked to its station." : "Your account and vehicle have been registered successfully."}
                 footer={
                     <>
-                        Ready to sign in? <Link to="/login">Go to Login</Link>
+                        Ready to sign in? <Link to={`/login?role=${registeredUser.role === "OPERATOR" ? "operator" : "user"}`}>Go to Login</Link>
                     </>
                 }
             >
@@ -178,14 +180,13 @@ export default function Register() {
                                 {registeredUser.role || "USER"}
                             </span>
                         </div>
-                        <div className="col-6">
-                            <span className="text-muted d-block">Vehicle Number</span>
-                            <span className="fw-bold">{registeredUser.vehicle?.registration_no}</span>
-                        </div>
-                        <div className="col-6">
-                            <span className="text-muted d-block">Vehicle Category</span>
-                            <span className="fw-bold">{registeredUser.vehicleType}</span>
-                        </div>
+                        {registeredUser.role === "OPERATOR" ? <div className="col-6">
+                            <span className="text-muted d-block">Assigned Station ID</span>
+                            <span className="fw-bold">{registeredUser.stationId}</span>
+                        </div> : <>
+                            <div className="col-6"><span className="text-muted d-block">Vehicle Number</span><span className="fw-bold">{registeredUser.vehicle?.registration_no}</span></div>
+                            <div className="col-6"><span className="text-muted d-block">Vehicle Category</span><span className="fw-bold">{registeredUser.vehicleType}</span></div>
+                        </>}
                     </div>
                 </div>
 
@@ -202,7 +203,7 @@ export default function Register() {
                     <button
                         type="button"
                         className="btn-ev-outline btn-ev-lg"
-                        onClick={() => navigate("/login")}
+                        onClick={() => navigate(`/login?role=${registeredUser.role === "OPERATOR" ? "operator" : "user"}`)}
                     >
                         <i className="bi bi-box-arrow-in-right me-2" />
                         Proceed to Sign in
@@ -214,14 +215,18 @@ export default function Register() {
 
     return (
         <AuthLayout
-            title="Create your account"
-            subtitle="Register to discover stations and reserve chargers."
+            title={mode === "OPERATOR" ? "Register as an operator" : "Create your account"}
+            subtitle={mode === "OPERATOR" ? "Register the station you are assigned to manage." : "Register to discover stations and reserve chargers."}
             footer={
-                <>
-                    Already registered? <Link to="/login">Sign in</Link>
-                </>
+                <>Already registered? <Link to={`/login?role=${mode === "OPERATOR" ? "operator" : "user"}`}>Sign in</Link></>
             }
         >
+            <div className="login-mode-toggle" role="tablist" aria-label="Choose account type">
+                {["USER", "OPERATOR"].map((item) => <button key={item} type="button" role="tab" aria-selected={mode === item}
+                    className={mode === item ? "active" : ""} onClick={() => { setMode(item); setErrors({}); setApiError(""); }}>
+                    {item === "USER" ? "User" : "Operator"}
+                </button>)}
+            </div>
             <form className="auth-form" onSubmit={submit} noValidate>
 
                 {/* API Feedback Alerts */}
@@ -233,7 +238,13 @@ export default function Register() {
                 )}
 
                 {/* PERSONAL DETAILS */}
-                <h5 className="auth-section-title">Personal Details</h5>
+                {mode === "OPERATOR" && <div>
+                    <Field id="stationId" name="stationId" label="Station ID" inputMode="numeric" placeholder="Enter your assigned Station ID"
+                        value={form.stationId} onChange={change} error={errors.stationId} disabled={loading} />
+                    <div className="form-text">Only an unassigned station can be linked to a new operator account.</div>
+                </div>}
+
+                <h5 className="auth-section-title">{mode === "OPERATOR" ? "Operator Details" : "Personal Details"}</h5>
 
                 <Field
                     id="name"
@@ -299,7 +310,7 @@ export default function Register() {
                     </div>
                 )}
 
-                <Field
+                {mode === "USER" && <Field
                     id="confirm"
                     name="confirm"
                     type="password"
@@ -309,9 +320,10 @@ export default function Register() {
                     onChange={change}
                     error={errors.confirm}
                     disabled={loading}
-                />
+                />}
 
                 {/* VEHICLE DETAILS */}
+                {mode === "USER" && <>
                 <h5 className="auth-section-title">Vehicle Details</h5>
 
                 <Field
@@ -350,6 +362,7 @@ export default function Register() {
                         </small>
                     )}
                 </div>
+                </>}
 
                 <button
                     className="btn-ev btn-ev-lg"
@@ -362,7 +375,7 @@ export default function Register() {
                             Creating account...
                         </>
                     ) : (
-                        "Create account"
+                        mode === "OPERATOR" ? "Create operator account" : "Create account"
                     )}
                 </button>
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import DashboardLayout from "../components/Layout/DashboardLayout.jsx";
 
 const authHeaders = () => {
@@ -12,8 +12,10 @@ const authHeaders = () => {
 export default function VehiclesPage() {
   const [vehicles, setVehicles] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [connectors, setConnectors] = useState([]);
   const [showModal, setShowModal] = useState(false);
+  const [editingVehicle, setEditingVehicle] = useState(null);
   const [form, setForm] = useState({ registration_no: "", category_id: "1", model: "", manufacturer: "", connector_type_ids: [] });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -27,10 +29,18 @@ export default function VehiclesPage() {
 
   const load = () => {
     setLoading(true);
+    setLoadError("");
     fetch("/api/dashboard/vehicles", { headers: authHeaders() })
-      .then(r => r.json())
-      .then(d => { setVehicles(d.vehicles || []); setLoading(false); })
-      .catch(() => setLoading(false));
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok || !data.ok) throw new Error(data.error || "Could not load your vehicles.");
+        setVehicles(Array.isArray(data.vehicles) ? data.vehicles : []);
+      })
+      .catch((loadFailure) => {
+        setVehicles([]);
+        setLoadError(loadFailure.message || "Could not load your vehicles.");
+      })
+      .finally(() => setLoading(false));
   };
 
   useEffect(() => {
@@ -52,18 +62,24 @@ export default function VehiclesPage() {
     if (!form.registration_no.trim()) return setError("Registration number required");
     setSubmitting(true); setError("");
     try {
-      const r = await fetch("/api/dashboard/vehicles", {
-        method: "POST",
+      const r = await fetch(editingVehicle ? `/api/me/vehicles/${editingVehicle.id}` : "/api/dashboard/vehicles", {
+        method: editingVehicle ? "PUT" : "POST",
         headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify({ ...form, category_id: parseInt(form.category_id), connector_type_ids: form.connector_type_ids })
       });
       const d = await r.json();
       if (!d.ok) throw new Error(d.error);
-      setMsg("Vehicle added!"); setShowModal(false);
+      setMsg(editingVehicle ? "Vehicle details updated." : "Vehicle added!"); setShowModal(false); setEditingVehicle(null);
       setForm({ registration_no: "", category_id: "1", model: "", manufacturer: "", connector_type_ids: [] });
       load();
     } catch (e) { setError(e.message); }
     finally { setSubmitting(false); }
+  };
+
+  const handleEdit = (vehicle) => {
+    setEditingVehicle(vehicle);
+    setForm({ registration_no: vehicle.registration_no, category_id: String(vehicle.category_id || "1"), model: vehicle.model || "", manufacturer: vehicle.manufacturer || "", connector_type_ids: (vehicle.connector_type_ids || []).map(Number) });
+    setError(""); setShowModal(true);
   };
 
   const handleDelete = async (id) => {
@@ -93,6 +109,7 @@ export default function VehiclesPage() {
         </div>
 
         {msg && <div className="alert alert-success py-2 mb-3" style={{ fontSize: "0.85rem" }}>{msg}</div>}
+        {loadError && <div className="alert alert-danger py-2 mb-3" role="alert">{loadError}</div>}
 
         {loading ? (
           <div className="text-center py-5"><div className="spinner-border" style={{ color: "#0F8A5F" }}></div></div>
@@ -129,6 +146,7 @@ export default function VehiclesPage() {
                   )}
                 </div>
                 <div style={{ display: "flex", gap: "8px" }}>
+                  <button onClick={() => handleEdit(v)} className="btn btn-sm btn-outline-primary" style={{ fontSize: "0.78rem" }}>Edit</button>
                   {!v.is_default && (
                     <button onClick={() => handleSetDefault(v.id)} className="btn btn-sm btn-outline-success" style={{ fontSize: "0.78rem" }}>
                       Set Default
@@ -148,7 +166,7 @@ export default function VehiclesPage() {
           <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center" }}>
             <div style={{ background: "#fff", borderRadius: "16px", padding: "32px", width: "480px", maxWidth: "95vw", maxHeight: "90vh", overflowY: "auto" }}>
               <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "20px" }}>
-                <h5 style={{ fontWeight: 700, color: "#1a3a2a" }}>Add Vehicle</h5>
+                <h5 style={{ fontWeight: 700, color: "#1a3a2a" }}>{editingVehicle ? "Edit Vehicle" : "Add Vehicle"}</h5>
                 <button onClick={() => setShowModal(false)} style={{ background: "none", border: "none", fontSize: "1.2rem", cursor: "pointer", color: "#888" }}>✕</button>
               </div>
               {error && <div className="alert alert-danger py-2 mb-3" style={{ fontSize: "0.85rem" }}>{error}</div>}
@@ -190,9 +208,9 @@ export default function VehiclesPage() {
                 </div>
               </div>
               <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}>
-                <button onClick={() => setShowModal(false)} className="btn btn-outline-secondary">Cancel</button>
+                <button onClick={() => { setShowModal(false); setEditingVehicle(null); }} className="btn btn-outline-secondary">Cancel</button>
                 <button onClick={handleAdd} disabled={submitting} className="btn" style={{ background: "#0F8A5F", color: "#fff" }}>
-                  {submitting ? "Adding…" : "Add Vehicle"}
+                  {submitting ? "Saving…" : editingVehicle ? "Save Changes" : "Add Vehicle"}
                 </button>
               </div>
             </div>

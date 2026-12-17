@@ -1,10 +1,27 @@
 // frontend/src/pages/BookingPage.jsx
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useLocation, Link } from "react-router-dom";
 import DashboardLayout from "../components/Layout/DashboardLayout";
 import StationMap from "../components/Map/StationMap";
 import { calculateDijkstraRoute } from "../utils/dijkstraRouting";
-import QRCode from "qrcode";
+import "../styles/booking-slots.css";
+
+const localDateString = (date = new Date()) => {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${values.year}-${values.month}-${values.day}`;
+};
+const formatSlotTime = (value) => new Date(value).toLocaleTimeString("en-US", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: true,
+  timeZone: "Asia/Kolkata",
+});
 
 export default function BookingPage() {
   const navigate = useNavigate();
@@ -70,26 +87,34 @@ export default function BookingPage() {
   const [loadingChargers, setLoadingChargers] = useState(false);
   const [selectedCharger, setSelectedCharger] = useState(null);
 
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split("T")[0]);
+  const [selectedDate, setSelectedDate] = useState(localDateString());
   const [slots, setSlots] = useState([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState(null);
+  const [serverNow, setServerNow] = useState(null);
+  const [slotsRefreshNonce, setSlotsRefreshNonce] = useState(0);
+  const lastSlotQueryKey = useRef("");
+  const displaySlots = useMemo(() => {
+    if (!serverNow) return [];
+    const now = new Date(serverNow).getTime();
+    return slots.filter((slot) => {
+      const startsAt = new Date(slot.slotStart).getTime();
+      return startsAt >= now && (slot.isAvailable || slot.isOccupied);
+    });
+  }, [slots, serverNow]);
 
   // 5. Booking Confirmation State
   const [isSubmittingBooking, setIsSubmittingBooking] = useState(false);
   const [bookingError, setBookingError] = useState(null);
   const [confirmedBooking, setConfirmedBooking] = useState(null);
-  const [demoQr, setDemoQr] = useState("");
-  const [demoCode, setDemoCode] = useState("");
   const [checkinError, setCheckinError] = useState("");
   const [activeDemoSession, setActiveDemoSession] = useState(null);
   const [demoReading, setDemoReading] = useState({ energy: 0, battery: 20, elapsed: 0, power: 0 });
   const demoReadingRef = useRef({ energy: 0, battery: 20, elapsed: 0, power: 0 });
   const [receipt, setReceipt] = useState(null);
+  const [showStopOptions, setShowStopOptions] = useState(false);
+  const [notifyOwnerOnStop, setNotifyOwnerOnStop] = useState(false);
   const [tracking, setTracking] = useState(false);
-  const [cameraMessage, setCameraMessage] = useState("");
-  const scanVideoRef = useRef(null);
-  const scanStreamRef = useRef(null);
   const trackingRouteRef = useRef("");
   const stoppingDemoRef = useRef(false);
 
@@ -219,8 +244,11 @@ export default function BookingPage() {
               ...current,
               stationName: details.station.name,
               chargerLabel: details.charger.label,
+              chargerId: details.charger.id,
+              stationId: details.station.id,
               powerKw: details.charger.powerKw,
               vehicleRegNo: details.vehicle.registrationNo,
+              checkinCode: details.checkinCode,
             }));
             setSelectedStation({
               id: details.station.id,
@@ -240,6 +268,13 @@ export default function BookingPage() {
   // D. Calculate Dijkstra Shortest Path when Station is Selected
   // -------------------------------------------------------------
   const handleSelectStation = async (station) => {
+    const sameStation = selectedStation?.id === station.id
+      && Number(selectedStation?.latitude) === Number(station.latitude)
+      && Number(selectedStation?.longitude) === Number(station.longitude);
+    if (sameStation && (isRouting || dijkstraRoute)) {
+      setCurrentStep(3);
+      return;
+    }
     const requestId = ++routingRequestId.current;
     setSelectedStation(station);
     setSelectedCharger(null);
@@ -283,6 +318,13 @@ export default function BookingPage() {
     } finally {
       if (requestId === routingRequestId.current) setIsRouting(false);
     }
+  };
+
+  const shiftSelectedDate = (days) => {
+    const nextDate = new Date(`${selectedDate}T00:00:00.000Z`);
+    nextDate.setUTCDate(nextDate.getUTCDate() + days);
+    setSelectedDate(nextDate.toISOString().slice(0, 10));
+    setSelectedSlot(null);
   };
 
   // Rebuild route guidance when returning from payment (the booking page remounts).
@@ -339,22 +381,44 @@ export default function BookingPage() {
   useEffect(() => {
     if (!selectedCharger) {
       setSlots([]);
+      setServerNow(null);
+      lastSlotQueryKey.current = "";
       return;
     }
 
-    setLoadingSlots(true);
+    const queryKey = `${selectedCharger.id}:${selectedDate}`;
+    const newCalendarDay = lastSlotQueryKey.current !== queryKey;
+    if (newCalendarDay) {
+      lastSlotQueryKey.current = queryKey;
+      setSlots([]);
+      setServerNow(null);
+      setSelectedSlot(null);
+    }
+    setLoadingSlots(newCalendarDay);
     fetch(`/api/chargers/${selectedCharger.id}/slots?date=${selectedDate}`, { headers: authHeaders })
       .then((r) => r.json())
       .then((data) => {
         if (data.ok && Array.isArray(data.slots)) {
           setSlots(data.slots);
+          setServerNow(data.serverNow || null);
+          const serverTimestamp = new Date(data.serverNow).getTime();
+          setSelectedSlot((current) => current && data.slots.some((slot) =>
+            slot.slotId === current.slotId && slot.isAvailable && new Date(slot.slotStart).getTime() >= serverTimestamp
+          ) ? current : null);
         } else {
           setSlots([]);
+          setServerNow(null);
         }
       })
       .catch((e) => console.error("Error fetching slots:", e))
       .finally(() => setLoadingSlots(false));
-  }, [selectedCharger, selectedDate, authHeaders]);
+  }, [selectedCharger, selectedDate, authHeaders, slotsRefreshNonce]);
+
+  useEffect(() => {
+    if (!selectedCharger) return undefined;
+    const refresh = setInterval(() => setSlotsRefreshNonce((value) => value + 1), 30_000);
+    return () => clearInterval(refresh);
+  }, [selectedCharger]);
 
   // -------------------------------------------------------------
   // G. Atomic Booking Submission with Transaction (Step 5)
@@ -374,7 +438,9 @@ export default function BookingPage() {
         headers: authHeaders,
         body: JSON.stringify({
           vehicleId: selectedVehicle.id,
+          stationId: selectedStation.id,
           chargerId: selectedCharger.id,
+          slotDate: selectedDate,
           slotStart: selectedSlot.slotStart,
           slotEnd: selectedSlot.slotEnd
         })
@@ -397,84 +463,52 @@ export default function BookingPage() {
     }
   };
 
-  const checkInDemo = async (rawCode = demoCode) => {
-    setCheckinError("");
-    try {
-      const payload = JSON.parse(rawCode);
-      const response = await fetch(`/api/bookings/${confirmedBooking.reservation_id ?? confirmedBooking.reservationId}/checkin`, {
-        method: "POST", headers: authHeaders, body: JSON.stringify(payload),
-      });
-      const data = await response.json();
-      if (!response.ok || !data.ok) throw new Error(data.error || "Check-in failed.");
-      stoppingDemoRef.current = false;
-      setActiveDemoSession({ ...data.session, slotEnd: confirmedBooking.slot_end, powerKw: confirmedBooking.powerKw, stationName: confirmedBooking.stationName, chargerLabel: confirmedBooking.chargerLabel });
-    } catch (error) { setCheckinError(error.message || "Enter the demo check-in code shown in the QR."); }
-  };
-
-  const scanDemoQr = async () => {
-    setCameraMessage("");
-    if (!("BarcodeDetector" in window) || !navigator.mediaDevices?.getUserMedia) {
-      setCameraMessage("Camera QR scanning is unavailable in this browser. Use the manual demo-code fallback.");
-      return;
-    }
-    try {
-      const detector = new window.BarcodeDetector({ formats: ["qr_code"] });
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-      scanStreamRef.current = stream;
-      const video = scanVideoRef.current;
-      video.srcObject = stream;
-      await video.play();
-      setCameraMessage("Camera ready. Point it at the station QR code.");
-      const scan = async () => {
-        if (!scanStreamRef.current) return;
-        const codes = await detector.detect(video).catch(() => []);
-        if (codes[0]?.rawValue) {
-          scanStreamRef.current.getTracks().forEach((track) => track.stop());
-          scanStreamRef.current = null;
-          setCameraMessage("QR code read. Verifying the reservation…");
-          await checkInDemo(codes[0].rawValue);
-          return;
-        }
-        requestAnimationFrame(scan);
-      };
-      scan();
-    } catch (error) { setCameraMessage(`Camera unavailable: ${error.message}. Use the manual demo-code fallback.`); }
-  };
-
-  const stopDemoCharging = async (reason = "USER_STOP") => {
+  const stopDemoCharging = async (reason = "USER_STOP", notifyOperator = false) => {
     if (!activeDemoSession || stoppingDemoRef.current) return;
     stoppingDemoRef.current = true;
     try {
-      const response = await fetch(`/api/sessions/${activeDemoSession.session_id}/stop`, { method: "POST", headers: authHeaders, body: JSON.stringify({ endReason: reason, simulatedEnergyKwh: demoReadingRef.current.energy }) });
+      const response = await fetch(`/api/sessions/${activeDemoSession.session_id}/stop`, { method: "POST", headers: authHeaders, body: JSON.stringify({ endReason: reason, simulatedEnergyKwh: demoReadingRef.current.energy, notifyOperator }) });
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(data.error || "Could not stop demo charging.");
       setReceipt({ ...data.session, stationName: activeDemoSession.stationName, chargerLabel: activeDemoSession.chargerLabel, elapsedSeconds: demoReadingRef.current.elapsed, simulated: true });
       setActiveDemoSession(null);
+      setShowStopOptions(false);
+      setNotifyOwnerOnStop(false);
     } catch (error) { stoppingDemoRef.current = false; setCheckinError(error.message); }
   };
 
   useEffect(() => {
-    if (!confirmedBooking) return;
-    const stationId = confirmedBooking.stationId ?? selectedStation?.id;
-    const chargerId = confirmedBooking.chargerId ?? selectedCharger?.id;
-    if (!stationId || !chargerId) return;
-    const code = JSON.stringify({ stationId: Number(stationId), chargerId: Number(chargerId) });
-    setDemoCode(code);
-    QRCode.toDataURL(code, { width: 220, margin: 1 }).then(setDemoQr).catch(() => setDemoQr(""));
-  }, [confirmedBooking, selectedStation, selectedCharger]);
+    if (!token || !confirmedBooking || activeDemoSession) return undefined;
+    const refreshActiveSession = async () => {
+      try {
+        const response = await fetch("/api/sessions/active", { headers: authHeaders });
+        const data = await response.json();
+        const session = (data.sessions || []).find((item) => Number(item.reservation_id) === Number(confirmedBooking.reservation_id ?? confirmedBooking.reservationId));
+        if (session) {
+          stoppingDemoRef.current = false;
+          setActiveDemoSession({ ...session, slotEnd: session.slot_end, powerKw: session.power_kw, stationName: session.station_name, chargerLabel: session.charger_label });
+        }
+      } catch (error) { console.warn("Could not refresh active demo session:", error); }
+    };
+    refreshActiveSession();
+    const timer = window.setInterval(refreshActiveSession, 5000);
+    return () => window.clearInterval(timer);
+  }, [token, confirmedBooking, activeDemoSession, authHeaders]);
 
   useEffect(() => {
     if (!activeDemoSession) return undefined;
     const start = new Date(activeDemoSession.start_time).getTime();
+    const end = new Date(activeDemoSession.slotEnd).getTime();
     const power = Math.max(0, Number(activeDemoSession.powerKw) || 0);
     const update = () => {
-      const elapsed = Math.max(0, Math.floor((Date.now() - start) / 1000));
+      const now = Date.now();
+      const elapsed = Math.max(0, Math.floor((Math.min(now, end) - start) / 1000));
       const energy = power * elapsed / 60;
       const battery = Math.min(100, 20 + energy / 48 * 100);
       const reading = { energy: Number(energy.toFixed(3)), battery: Number(battery.toFixed(1)), elapsed, power: energy > 0 ? power : 0 };
       demoReadingRef.current = reading;
       setDemoReading(reading);
-      if (Date.now() >= end) stopDemoCharging("SLOT_END");
+      if (now >= end) stopDemoCharging("SLOT_END");
       else if (battery >= 100) stopDemoCharging("BATTERY_FULL");
     };
     update();
@@ -498,6 +532,8 @@ export default function BookingPage() {
     setTracking(true);
     return () => { navigator.geolocation.clearWatch(watchId); setTracking(false); };
   }, [confirmedBooking, selectedStation, dijkstraRoute, authHeaders]);
+
+  const serverClock = serverNow ? new Date(serverNow) : null;
 
   return (
     <DashboardLayout>
@@ -688,7 +724,11 @@ export default function BookingPage() {
                         Shortest Road Route to {selectedStation.name}
                       </h6>
                       <span className="text-muted small">
-              Calculated by <strong>Dijkstra's Algorithm</strong> over drivable OpenStreetMap road data
+                        {dijkstraRoute.roadFallback
+                          ? <><strong>OSRM driving route</strong> · {dijkstraRoute.warning}</>
+                          : dijkstraRoute.fallback
+                            ? <><strong>Local straight-line estimate</strong> · {dijkstraRoute.warning}</>
+                            : <>Calculated by <strong>Dijkstra's Algorithm</strong> over drivable OpenStreetMap road data</>}
                       </span>
                     </div>
                   </div>
@@ -704,7 +744,9 @@ export default function BookingPage() {
                     </div>
                     <div>
                       <span className="text-muted small d-block">Road Status</span>
-                      <span className="badge bg-success">Reachable via Road</span>
+                      <span className={`badge ${dijkstraRoute.fallback && !dijkstraRoute.roadFallback ? "bg-warning text-dark" : "bg-success"}`}>
+                        {dijkstraRoute.roadFallback ? "Road route (OSRM)" : dijkstraRoute.fallback ? "Estimate only" : "Reachable via Road"}
+                      </span>
                     </div>
                     <button
                       type="button"
@@ -961,42 +1003,27 @@ export default function BookingPage() {
               {/* Date Selection */}
               {selectedCharger && (
                 <>
-                  <div className="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3 pt-3 border-top">
-                    <h6 className="fw-bold text-dark mb-0">2. Select Reservation Date & Time Slot</h6>
-                    <div className="d-flex align-items-center gap-2">
-                      <label htmlFor="slotDate" className="small fw-semibold text-muted">
-                        Date:
-                      </label>
-                      <input
-                        type="date"
-                        id="slotDate"
-                        min={new Date().toISOString().split("T")[0]}
-                        value={selectedDate}
-                        onChange={(e) => setSelectedDate(e.target.value)}
-                        className="form-control form-control-sm"
-                        style={{ width: "160px" }}
-                      />
+                  <div className="slot-calendar-toolbar">
+                    <div>
+                      <div className="slot-calendar-eyebrow">DAY VIEW · 2. RESERVATION DATE & TIME</div>
+                      <h5 className="slot-calendar-title">{new Date(`${selectedDate}T00:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric", timeZone: "Asia/Kolkata" })}</h5>
+                      <div className="slot-live-clock" aria-live="polite">{serverClock ? `Current time · ${serverClock.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Kolkata" })} IST` : "Getting current server time…"}</div>
+                    </div>
+                    <div className="slot-date-controls">
+                      <button type="button" className="btn btn-outline-secondary btn-sm" aria-label="Previous day" disabled={selectedDate <= localDateString()} onClick={() => shiftSelectedDate(-1)}>‹</button>
+                      <label className="visually-hidden" htmlFor="slotDate">Reservation date</label>
+                      <input type="date" id="slotDate" min={localDateString()} value={selectedDate}
+                        onChange={(e) => { setSelectedDate(e.target.value); setSelectedSlot(null); }} className="form-control form-control-sm" />
+                      <button type="button" className="btn btn-outline-secondary btn-sm" aria-label="Next day" onClick={() => shiftSelectedDate(1)}>›</button>
                     </div>
                   </div>
-
-                  {/* Slot Visual State Legend */}
-                  <div className="d-flex align-items-center gap-3 mb-3 flex-wrap small text-muted">
-                    <span className="d-flex align-items-center gap-1">
-                      <span style={{ width: 14, height: 14, backgroundColor: "#f3f4f6", border: "1px solid #d1d5db", borderRadius: 3 }}></span>
-                      Available (Light Grey)
-                    </span>
-                    <span className="d-flex align-items-center gap-1">
-                      <span style={{ width: 14, height: 14, backgroundColor: "#374151", borderRadius: 3 }}></span>
-                      Occupied (Dark Grey)
-                    </span>
-                    <span className="d-flex align-items-center gap-1">
-                      <span style={{ width: 14, height: 14, backgroundColor: "#059669", borderRadius: 3 }}></span>
-                      Selected (Emerald Green)
-                    </span>
-                    <span className="d-flex align-items-center gap-1">
-                      <span style={{ width: 14, height: 14, backgroundColor: "#e5e7eb", borderRadius: 3 }}></span>
-                      Disabled (Muted Grey)
-                    </span>
+                  <h6 className="slot-picker-heading">Select Charging Slot</h6>
+                  <div className="slot-legend d-flex align-items-center gap-3 mb-3 flex-wrap small text-muted" aria-label="Slot availability legend">
+                    {[['available', 'Available slots'], ['occupied', 'Occupied'], ['selected', 'Chosen slot']].map(([kind, label]) => (
+                      <span className="d-flex align-items-center gap-1" key={kind}>
+                        <span className={`slot-legend-swatch slot-legend-${kind}`} aria-hidden="true" />{label}
+                      </span>
+                    ))}
                   </div>
 
                   {/* Slots Grid */}
@@ -1004,64 +1031,32 @@ export default function BookingPage() {
                     <div className="text-muted py-3 text-center">
                       <span className="spinner-border spinner-border-sm me-2"></span> Checking slot availability in PostgreSQL...
                     </div>
-                  ) : slots.length === 0 ? (
-                    <div className="text-muted py-3">No slots found for this date.</div>
+                  ) : displaySlots.length === 0 ? (
+                    <div className="text-muted py-3">No upcoming slots for this date. Choose another date.</div>
                   ) : (
-                    <div className="row g-2 mb-4">
-                      {slots.map((s) => {
+                    <div className="slot-day-timeline mb-4" role="group" aria-label={`Upcoming charging slots for ${selectedDate}`}>
+                      {displaySlots.map((s) => {
                         const isSelected = selectedSlot?.slotId === s.slotId;
-
-                        // Visual state classes
-                        let btnStyle = {
-                          backgroundColor: "#f3f4f6",
-                          color: "#1f2937",
-                          border: "1px solid #d1d5db"
-                        };
-
-                        if (isSelected) {
-                          btnStyle = {
-                            backgroundColor: "#059669",
-                            color: "#ffffff",
-                            border: "2px solid #047857",
-                            boxShadow: "0 0 0 3px rgba(5, 150, 105, 0.25)"
-                          };
-                        } else if (s.isOccupied) {
-                          btnStyle = {
-                            backgroundColor: "#374151",
-                            color: "#9ca3af",
-                            border: "1px solid #4b5563",
-                            cursor: "not-allowed"
-                          };
-                        } else if (s.isPast) {
-                          btnStyle = {
-                            backgroundColor: "#e5e7eb",
-                            color: "#9ca3af",
-                            border: "1px solid #e5e7eb",
-                            cursor: "not-allowed"
-                          };
-                        }
-
+                        const state = s.isOccupied ? "occupied" : isSelected ? "selected" : "available";
+                        const label = s.isOccupied ? "Occupied" : isSelected ? "Chosen" : "Available";
                         return (
-                          <div className="col-lg-2 col-md-3 col-sm-4 col-6" key={s.slotId}>
-                            <button
-                              type="button"
-                              className="btn w-100 py-2 text-center transition-all fw-semibold"
-                              style={{ ...btnStyle, borderRadius: "8px" }}
-                              disabled={s.isOccupied || s.isPast}
-                              onClick={() => setSelectedSlot(s)}
-                            >
-                              <div style={{ fontSize: "0.95rem" }}>
-                                {s.startTimeStr} - {s.endTimeStr}
-                              </div>
-                              <div style={{ fontSize: "0.72rem", opacity: 0.85 }}>
-                                {s.isOccupied ? "Occupied" : s.isPast ? "Past" : isSelected ? "Selected" : "Available"}
-                              </div>
+                          <div className="slot-time-row" key={s.slotId}>
+                            <button type="button" className={`slot-time-button slot-state-${state}`}
+                              disabled={s.isOccupied}
+                              aria-pressed={isSelected} aria-label={`${formatSlotTime(s.slotStart)} to ${formatSlotTime(s.slotEnd)}, ${label}`}
+                              onClick={() => setSelectedSlot(s)}>
+                              <span className="slot-time-range">{formatSlotTime(s.slotStart)} - {formatSlotTime(s.slotEnd)}</span>
+                              <span className="slot-time-status">{label}</span>
                             </button>
                           </div>
                         );
                       })}
                     </div>
                   )}
+
+                  <div className="slot-selection-summary" aria-live="polite">
+                    {selectedSlot ? <><strong>Selected:</strong> {selectedDate} · {formatSlotTime(selectedSlot.slotStart)} - {formatSlotTime(selectedSlot.slotEnd)}</> : <span>Select an available time to continue.</span>}
+                  </div>
 
                   {/* Proceed to Booking Details Button */}
                   {selectedSlot && currentStep === 4 && (
@@ -1125,7 +1120,13 @@ export default function BookingPage() {
                       <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
                         <div>
                           <h5 className="fw-bold mb-1">Road route to your charging station</h5>
-                          <div className="text-muted small">Dijkstra shortest path on OpenStreetMap road data · © OpenStreetMap contributors</div>
+                          <div className="text-muted small">
+                            {dijkstraRoute.roadFallback
+                              ? "OSRM driving route · © OpenStreetMap contributors"
+                              : dijkstraRoute.fallback
+                                ? "Straight-line estimate only; road route unavailable · © OpenStreetMap contributors"
+                                : "Dijkstra shortest path on OpenStreetMap road data · © OpenStreetMap contributors"}
+                          </div>
                         </div>
                         <div className="text-end">
                           <strong>{dijkstraRoute.distanceKm} km</strong>
@@ -1182,9 +1183,9 @@ export default function BookingPage() {
                     <div className="d-flex justify-content-between border-bottom pb-2 mb-2">
                       <span className="text-muted small">Time Slot:</span>
                       <strong>
-                        {new Date(confirmedBooking.slot_start).toLocaleDateString()} ·{" "}
-                        {new Date(confirmedBooking.slot_start).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} -{" "}
-                        {new Date(confirmedBooking.slot_end).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                        {new Date(confirmedBooking.slot_start).toLocaleDateString(undefined, { timeZone: "UTC" })} ·{" "}
+                        {new Date(confirmedBooking.slot_start).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} -{" "}
+                        {new Date(confirmedBooking.slot_end).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC
                       </strong>
                     </div>
                     <div className="d-flex justify-content-between border-bottom pb-2 mb-2">
@@ -1211,19 +1212,13 @@ export default function BookingPage() {
                     )}
                   </div>
 
-                  {!activeDemoSession && !receipt && confirmedBooking.stationId && confirmedBooking.chargerId && (
+                  {!activeDemoSession && !receipt && confirmedBooking && (
                     <div className="bg-white border rounded-3 p-3 mb-4 mx-auto" style={{ maxWidth: 560 }}>
-                      <h5 className="fw-bold">Demo charger check-in</h5>
-                      <p className="small text-muted">Scan this reservation-specific code at the reserved charger. The backend checks the reservation owner, station, charger, and check-in window.</p>
-                      {demoQr && <img src={demoQr} alt="QR check-in code identifying reserved station and charger" width="180" height="180" className="mb-2" />}
-                      <div className="small">Station {confirmedBooking.stationId} · Charger {confirmedBooking.chargerId} (Bay {confirmedBooking.chargerLabel})</div>
-                      <div><button type="button" className="btn btn-outline-primary btn-sm mt-2" onClick={scanDemoQr}>Scan station QR with camera</button></div>
-                      <video ref={scanVideoRef} className={scanStreamRef.current ? "d-block mt-2 rounded" : "d-none"} style={{ maxWidth: 260 }} muted playsInline />
-                      {cameraMessage && <div className="small text-muted mt-2">{cameraMessage}</div>}
-                      <label className="form-label small mt-2" htmlFor="demo-code">Manual demo-code fallback</label>
-                      <textarea id="demo-code" className="form-control font-monospace small" rows="2" value={demoCode} onChange={(event) => setDemoCode(event.target.value)} />
+                      <h5 className="fw-bold">Demo reservation check-in code</h5>
+                      <p className="small text-muted">Show this six-digit reservation code to the station operator. The operator enters it to confirm your arrival. It is valid from the slot start through the 15-minute grace period.</p>
+                      <div className="small">Station {confirmedBooking.stationId} ? Charger {confirmedBooking.chargerId} (Bay {confirmedBooking.chargerLabel})</div>
+                      {confirmedBooking.checkinCode ? <div className="display-6 fw-bold font-monospace text-success my-2" aria-label="Reservation check-in code">{confirmedBooking.checkinCode}</div> : <div className="small text-muted">Complete demo payment to generate the check-in code.</div>}
                       {checkinError && <div className="text-danger small mt-2">{checkinError}</div>}
-                      <button type="button" className="btn btn-primary mt-2" onClick={() => checkInDemo()}>Verify code and check in</button>
                     </div>
                   )}
 
@@ -1231,25 +1226,55 @@ export default function BookingPage() {
                     <div className="bg-white border rounded-3 p-4 mb-4 mx-auto text-start" style={{ maxWidth: 650 }}>
                       <h5 className="fw-bold text-success">Demo charging session active</h5>
                       <p className="small text-muted">All battery and charger readings are simulated/estimated. No vehicle or charger hardware is connected.</p>
+                      <div className="small text-muted mb-3">Demo model: 48 kWh battery, starting at 20%; energy = charging power × elapsed seconds ÷ 60 (one simulated minute per real second). Battery percentage is calculated from estimated energy.</div>
+                      <div className="d-flex flex-wrap gap-3 mb-3 small">
+                        <span><strong>Status:</strong> Active simulated session</span>
+                        <span><strong>Reservation:</strong> {confirmedBooking.booking_code}</span>
+                        <span><strong>Session:</strong> {activeDemoSession.session_id}</span>
+                      </div>
                       <div className="row g-3">
-                        <div className="col-6"><span className="small text-muted">Estimated battery</span><div className="fs-4 fw-bold">{demoReading.battery}%</div></div>
+                        <div className="col-6"><span className="small text-muted">Estimated battery (starts at 20%)</span><div className="fs-4 fw-bold">{demoReading.battery}%</div><div className="progress" role="progressbar" aria-label="Simulated battery percentage" aria-valuenow={demoReading.battery} aria-valuemin="0" aria-valuemax="100"><div className="progress-bar bg-success" style={{ width: `${demoReading.battery}%` }} /></div></div>
                         <div className="col-6"><span className="small text-muted">Simulated charging power</span><div className="fs-4 fw-bold">{demoReading.power} kW</div></div>
                         <div className="col-6"><span className="small text-muted">Estimated energy delivered</span><div className="fs-5 fw-semibold">{demoReading.energy} kWh</div></div>
                         <div className="col-6"><span className="small text-muted">Elapsed time</span><div className="fs-5 fw-semibold">{Math.floor(demoReading.elapsed / 60)}m {demoReading.elapsed % 60}s</div></div>
+                        <div className="col-6"><span className="small text-muted">Estimated time to full (demo clock)</span><div className="fs-5 fw-semibold">{demoReading.power > 0 ? `${Math.ceil(Math.max(0, (100 - demoReading.battery) * 48 / 100 / demoReading.power * 60))}s` : "Calculating…"}</div></div>
                         <div className="col-12"><span className="small text-muted">Running estimated cost</span><div className="fs-4 fw-bold text-success">₹{(demoReading.energy * Number(confirmedBooking.tariff || selectedCharger?.tariff_per_kwh || 0)).toFixed(2)}</div></div>
                       </div>
                       {checkinError && <div className="text-danger small">{checkinError}</div>}
-                      <button type="button" className="btn btn-outline-danger mt-3" onClick={() => stopDemoCharging("USER_STOP")}>Stop charging</button>
+                      {!showStopOptions ? (
+                        <button type="button" className="btn btn-outline-danger mt-3" onClick={() => setShowStopOptions(true)}>Stop charging</button>
+                      ) : (
+                        <div className="border rounded-3 p-3 mt-3">
+                          <strong>Stop this demo session early?</strong>
+                          <div className="form-check mt-2">
+                            <input className="form-check-input" type="checkbox" id="notify-owner-stop" checked={notifyOwnerOnStop} onChange={(event) => setNotifyOwnerOnStop(event.target.checked)} />
+                            <label className="form-check-label small" htmlFor="notify-owner-stop">Also send the station owner/operator a demo notification about this early stop.</label>
+                          </div>
+                          {notifyOwnerOnStop && <div className="small text-muted mt-1">This is a platform demo notification, not a message from charger hardware.</div>}
+                          <div className="d-flex gap-2 mt-3">
+                            <button type="button" className="btn btn-danger" onClick={() => stopDemoCharging("USER_STOP", notifyOwnerOnStop)}>Confirm stop</button>
+                            <button type="button" className="btn btn-outline-secondary" onClick={() => setShowStopOptions(false)}>Keep charging</button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                   {receipt && (
                     <div className="bg-white border border-success rounded-3 p-4 mb-4 mx-auto text-start" style={{ maxWidth: 560 }}>
                       <h5 className="fw-bold text-success">Demo charging receipt</h5>
                       <p className="small text-muted">Estimated session readings · simulated demo</p>
+                      <div className="alert alert-success py-2 small" role="status">Charging complete. An in-app simulated-session completion notification was recorded.</div>
                       <div>Station: {receipt.stationName} · Bay {receipt.chargerLabel}</div>
-                      <div>Energy: {Number(receipt.energyKwh).toFixed(3)} kWh × ₹{receipt.tariff}/kWh</div>
+                      <div>Estimated energy delivered: {Number(receipt.energyKwh).toFixed(3)} kWh × ₹{receipt.tariff}/kWh</div>
+                      <div>Reservation/session: {confirmedBooking.booking_code} / {receipt.sessionId}</div>
+                      <div>Stop reason: {receipt.endReason || "Completed"}</div>
                       <div>Elapsed: {Math.floor(receipt.elapsedSeconds / 60)}m {receipt.elapsedSeconds % 60}s</div>
                       <div className="fs-4 fw-bold mt-2">Total: ₹{Number(receipt.finalCost).toFixed(2)}</div>
+                      {receipt.operatorNotification?.requested && (
+                        <div className={`alert ${receipt.operatorNotification.sent ? "alert-success" : "alert-warning"} mt-3 mb-0`} role="status">
+                          Demo owner/operator notification {receipt.operatorNotification.sent ? (receipt.operatorNotification.duplicate ? "was already sent." : "sent successfully.") : `was not sent (${receipt.operatorNotification.reason || "delivery failed"}).`}
+                        </div>
+                      )}
                     </div>
                   )}
 

@@ -1,5 +1,5 @@
 // frontend/src/pages/MyBookingsPage.jsx
-import React, { useEffect, useState, useMemo, useCallback } from "react";
+import { useEffect, useState, useMemo, useCallback } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import DashboardLayout from "../components/Layout/DashboardLayout";
 
@@ -231,6 +231,9 @@ export default function MyBookingsPage() {
     const windowStart = new Date(slotStart.getTime() - 15 * 60 * 1000);
     return now >= windowStart && now <= slotEnd;
   };
+
+  const canCancel = (b) => String(b.status).toUpperCase() === "CONFIRMED"
+    && now.getTime() < new Date(b.slot_start).getTime() - 30 * 60 * 1000;
 
   const filteredBookings = useMemo(() => {
     if (filterTab === "ALL") return bookings;
@@ -577,11 +580,20 @@ export default function MyBookingsPage() {
                       </div>
 
                       {/* Check-in eligibility notice */}
-                      {isConfirmed && !isPast && !checkinEligible && (
+                          {isConfirmed && !isPast && !checkinEligible && (
                         <div className="alert alert-light border small py-2 mb-3 d-flex align-items-center gap-2">
                           <i className="bi bi-clock text-muted"></i>
                           Check-in opens 15 minutes before your slot starts.
                         </div>
+                      )}
+                      {isConfirmed && String(b.payment_status).toUpperCase() === "PAID" && b.checkin_code && (
+                        <div className="alert alert-success border-0 small py-2 mb-3 d-flex align-items-center justify-content-between flex-wrap gap-2">
+                          <span><i className="bi bi-shield-check me-2" />Show this check-in code to the station operator</span>
+                          <code className="fs-5 fw-bold text-success font-monospace" aria-label="Six-digit check-in code">{String(b.checkin_code).padStart(6, "0")}</code>
+                        </div>
+                      )}
+                      {isConfirmed && String(b.payment_status).toUpperCase() === "PAID" && !b.checkin_code && (
+                        <div className="alert alert-warning small py-2 mb-3">No check-in code is stored for this booking. Contact support before arriving.</div>
                       )}
                       {checkinEligible && (
                         <div className="alert alert-success border-0 small py-2 mb-3 d-flex align-items-center gap-2">
@@ -628,12 +640,15 @@ export default function MyBookingsPage() {
                               )}
                             </button>
                           )}
+                          {isConfirmed && !isPast && !canCancel(b) && (
+                            <div className="small text-muted mt-2">Cancellation closed at 30 minutes before the slot starts.</div>
+                          )}
                           {/* Cancel button */}
                           {isConfirmed && !isPast && (
                             <button
                               type="button"
                               className="btn btn-outline-danger btn-sm"
-                              disabled={cancellingId === b.id}
+                              disabled={cancellingId === b.id || !canCancel(b)}
                               onClick={() => handleCancelBooking(b.id, b.booking_code)}
                             >
                               {cancellingId === b.id ? (

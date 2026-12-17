@@ -30,6 +30,16 @@ router.post("/api/routing/dijkstra", requireAuth, async (req, res) => {
     return res.status(400).json({ ok: false, error: "Request at most 8 destination stations per route calculation." });
   }
 
+  const validCoordinate = (value) => {
+    const lat = Number(Array.isArray(value) ? value[0] : value?.lat ?? value?.latitude);
+    const lng = Number(Array.isArray(value) ? value[1] : value?.lng ?? value?.longitude);
+    return Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+  };
+  if (!validCoordinate(origin) || (destination && !validCoordinate(destination))
+      || (Array.isArray(destinations) && destinations.some((station) => !validCoordinate(station)))) {
+    return res.status(400).json({ ok: false, error: "Origin and destination must contain valid latitude and longitude." });
+  }
+
   try {
     if (destination) {
       const route = await calculateDijkstraRoute(origin, destination);
@@ -42,7 +52,7 @@ router.post("/api/routing/dijkstra", requireAuth, async (req, res) => {
     });
   } catch (err) {
     console.error("Dijkstra routing error:", err);
-    res.status(503).json({
+    res.status(err.status === 400 ? 400 : 503).json({
       ok: false,
       error: "Failed to calculate Dijkstra routes: " + err.message
     });

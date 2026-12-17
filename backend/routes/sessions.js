@@ -4,6 +4,8 @@ import { pool } from "../db.js";
 import { requireAuth } from "../middleware/auth.js";
 import { getLockTimeoutMs, respondToConcurrencyError, setPostgresLockTimeout } from "../os-engine/transactionPolicy.js";
 import { promoteNextQueuedUser, emitQueueOfferEvents } from "../utils/queueService.js";
+import { finalizeSimulatedSession } from "../utils/simulatedCharging.js";
+import { notifyDemoSessionCompleted, notifyOperatorOfDemoEarlyStop } from "../utils/sessionNotifications.js";
 import {
   publishToUser,
   publishToStationOperator,
@@ -11,6 +13,19 @@ import {
 } from "../utils/wsServer.js";
 
 const router = express.Router();
+
+async function tryNotifyOperatorOnce(client, details) {
+  await client.query("SAVEPOINT optional_operator_notification");
+  try {
+    const result = await notifyOperatorOfDemoEarlyStop(client, details);
+    await client.query("RELEASE SAVEPOINT optional_operator_notification");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK TO SAVEPOINT optional_operator_notification");
+    await client.query("RELEASE SAVEPOINT optional_operator_notification");
+    return { requested: true, sent: false, reason: "notification_failed", error: error.message };
+  }
+}
 
 // -------------------------------------------------------------
 // 1. GET /api/sessions/active
@@ -25,6 +40,7 @@ router.get("/api/sessions/active", requireAuth, async (req, res) => {
          cs.session_id,
          cs.start_time,
          cs.end_time,
+         cs.end_reason,
          cs.energy_kwh,
          cs.tariff_applied,
          cs.reservation_id,
@@ -123,17 +139,21 @@ router.post("/api/sessions/:id/stop", requireAuth, async (req, res) => {
          cs.tariff_applied,
          cs.reservation_id,
          r.booking_code,
+         cs.end_reason,
          r.charger_id,
+         r.slot_end,
          v.user_id,
          c.power_kw,
          c.label AS charger_label,
          s.station_id,
-         s.name AS station_name
+         s.name AS station_name,
+         o.user_id AS operator_user_id
        FROM charging_sessions cs
        JOIN reservations r ON cs.reservation_id = r.reservation_id
        JOIN vehicles v ON r.vehicle_id = v.vehicle_id
        JOIN chargers c ON r.charger_id = c.charger_id
        JOIN stations s ON c.station_id = s.station_id
+       LEFT JOIN operators o ON o.station_id = s.station_id
        WHERE cs.session_id = $1
        FOR UPDATE OF cs`,
       [sessionId]
@@ -151,36 +171,57 @@ router.post("/api/sessions/:id/stop", requireAuth, async (req, res) => {
     }
 
     if (session.end_time !== null) {
-      await client.query("ROLLBACK");
       const energyKwh = Number(session.energy_kwh || 0);
       const tariff = Number(session.tariff_applied || 18.5);
+      const endReason = session.end_reason || "COMPLETED";
+      const completionNotice = await notifyDemoSessionCompleted(client, {
+        userId: session.user_id, stationName: session.station_name,
+        chargerLabel: session.charger_label, reservationId: session.reservation_id,
+        sessionId, endReason, energyKwh,
+        finalCost: Math.round(energyKwh * tariff * 100) / 100,
+      });
+      const operatorNotification = await tryNotifyOperatorOnce(client, {
+        requested: req.body?.notifyOperator === true,
+        operatorUserId: session.operator_user_id, stationName: session.station_name,
+        chargerLabel: session.charger_label, reservationId: session.reservation_id,
+        sessionId, endReason,
+      });
+      await client.query("COMMIT");
+      transactionOpen = false;
+      if (completionNotice.created) publishToUser(userId, "NOTIFICATION_CREATED", { type: "SESSION_COMPLETED", reservationId: session.reservation_id });
+      if (operatorNotification.created) {
+        publishToUser(session.operator_user_id, "NOTIFICATION_CREATED", { type: "DEMO_SESSION_STOPPED", reservationId: session.reservation_id });
+        publishToStationOperator(session.station_id, "DEMO_SESSION_STOPPED", { stationId: session.station_id, reservationId: session.reservation_id, sessionId, stopReason: endReason });
+      }
       return res.json({ ok: true, message: "Charging session was already completed.", session: {
         sessionId, reservationId: session.reservation_id, energyKwh, tariff,
         finalCost: Math.round(energyKwh * tariff * 100) / 100,
-        stationId: session.station_id, chargerId: session.charger_id,
+        stationId: session.station_id, chargerId: session.charger_id, endReason,
+        operatorNotification,
       } });
     }
 
-    // Server-side energy calculation: ensure at least elapsed-time based energy
-    const elapsedSeconds = Math.max(0, (Date.now() - new Date(session.start_time).getTime()) / 1000);
-    const demoReading = Number(req.body?.simulatedEnergyKwh);
-    const maxDemoEnergy = Number(session.power_kw || 22) * elapsedSeconds / 60; // demo clock: 1 simulated minute per real second
-    const simulatedEnergy = Number.isFinite(demoReading)
-      ? Math.min(Math.max(0, demoReading), maxDemoEnergy)
-      : Number(session.power_kw || 22) * Math.max(0.05, elapsedSeconds / 3600);
-    const finalEnergy = Math.round(Math.max(Number(session.energy_kwh || 0), simulatedEnergy) * 1000) / 1000;
-    const tariff = Number(session.tariff_applied || 18.5);
-    const finalCost = Math.round(finalEnergy * tariff * 100) / 100;
-    const allowedEndReasons = new Set(["USER_STOP", "SLOT_END", "BATTERY_FULL"]);
-    const endReason = allowedEndReasons.has(req.body?.endReason) ? req.body.endReason : "USER_STOP";
+    // Calculate the demo receipt from a bounded simulated reading. Server time
+    // and reservation end remain authoritative for the final stop time.
+    const stopClock = await client.query("SELECT clock_timestamp() AS server_now");
+    const finalReading = finalizeSimulatedSession({
+      startTime: session.start_time,
+      serverNow: stopClock.rows[0].server_now,
+      slotEnd: session.slot_end,
+      powerKw: session.power_kw,
+      storedEnergyKwh: session.energy_kwh,
+      requestedEnergyKwh: req.body?.simulatedEnergyKwh,
+      tariff: session.tariff_applied,
+    });
+    const { energyKwh: finalEnergy, finalCost, tariff, endReason } = finalReading;
 
     await client.query(
       `UPDATE charging_sessions
-       SET end_time = NOW(),
+       SET end_time = $4,
            energy_kwh = $2,
            end_reason = $3
        WHERE session_id = $1`,
-      [sessionId, finalEnergy, endReason]
+      [sessionId, finalEnergy, endReason, finalReading.endTime.toISOString()]
     );
 
     await client.query(
@@ -197,15 +238,25 @@ router.post("/api/sessions/:id/stop", requireAuth, async (req, res) => {
       [session.charger_id]
     );
 
-    await client.query(
-      `INSERT INTO notifications (user_id, type, message, reservation_id)
-       VALUES ($1, 'SESSION_COMPLETED', $2, $3)`,
-      [
-        userId,
-        `Charging completed at ${session.station_name} (Bay ${session.charger_label}). Energy: ${finalEnergy.toFixed(2)} kWh, Charging Cost: INR ${finalCost.toFixed(2)}.`,
-        session.reservation_id,
-      ]
-    );
+    const completionNotice = await notifyDemoSessionCompleted(client, {
+      userId,
+      stationName: session.station_name,
+      chargerLabel: session.charger_label,
+      reservationId: session.reservation_id,
+      sessionId,
+      endReason,
+      energyKwh: finalEnergy,
+      finalCost,
+    });
+    const operatorNotification = await tryNotifyOperatorOnce(client, {
+      requested: req.body?.notifyOperator === true,
+      operatorUserId: session.operator_user_id,
+      stationName: session.station_name,
+      chargerLabel: session.charger_label,
+      reservationId: session.reservation_id,
+      sessionId,
+      endReason,
+    });
 
     // Promote next eligible queued user if any
     const nextOffer = await promoteNextQueuedUser(client, session.station_id, session.charger_id);
@@ -219,15 +270,18 @@ router.post("/api/sessions/:id/stop", requireAuth, async (req, res) => {
       energyKwh: finalEnergy,
       tariff,
       finalCost,
+      endReason,
+      operatorNotification,
       stationId: session.station_id,
       chargerId: session.charger_id,
     };
 
     publishToUser(userId, "SESSION_COMPLETED", completedPayload);
-    publishToUser(userId, "NOTIFICATION_CREATED", {
-      type: "SESSION_COMPLETED",
-      reservationId: session.reservation_id,
-    });
+    if (completionNotice.created) publishToUser(userId, "NOTIFICATION_CREATED", { type: "SESSION_COMPLETED", reservationId: session.reservation_id });
+    if (operatorNotification.created) {
+      publishToUser(session.operator_user_id, "NOTIFICATION_CREATED", { type: "DEMO_SESSION_STOPPED", reservationId: session.reservation_id });
+      publishToStationOperator(session.station_id, "DEMO_SESSION_STOPPED", { stationId: session.station_id, reservationId: session.reservation_id, sessionId, stopReason: endReason });
+    }
     publishToStationOperator(session.station_id, "SESSION_COMPLETED", completedPayload);
     publishToStationOperator(session.station_id, "CHARGER_STATUS_CHANGED", {
       stationId: session.station_id,

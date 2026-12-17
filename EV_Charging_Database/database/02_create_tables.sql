@@ -229,7 +229,8 @@ CREATE TABLE vehicles (
     user_id              INT          NOT NULL
         REFERENCES users (user_id) ON DELETE CASCADE ON UPDATE CASCADE,
     category_id          INT          NOT NULL
-        REFERENCES vehicle_categories (category_id) ON DELETE RESTRICT ON UPDATE CASCADE
+        REFERENCES vehicle_categories (category_id) ON DELETE RESTRICT ON UPDATE CASCADE,
+    is_default           BOOLEAN      NOT NULL DEFAULT FALSE
 );
 
 COMMENT ON TABLE  vehicles                      IS 'Electric vehicles owned by registered users';

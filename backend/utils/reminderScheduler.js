@@ -7,6 +7,8 @@ import {
   publishToStationOperator,
   publishStationAvailability,
 } from "./wsServer.js";
+import { DEMO_FULL_BATTERY_ENERGY_KWH, finalizeSimulatedSession } from "./simulatedCharging.js";
+import { notifyDemoSessionCompleted } from "./sessionNotifications.js";
 
 let isTickRunning = false;
 let osEngine = null;
@@ -97,14 +99,17 @@ async function processRemindersAndCompletions() {
 
   // BOOKING COMPLETION (ACTIVE or CONFIRMED whose slot_end passed)
   const completedRes = await pool.query(`
-    SELECT r.reservation_id, r.booking_code, r.charger_id, c.station_id, v.user_id, s.name AS station_name
+    SELECT r.reservation_id, r.booking_code, r.charger_id, r.slot_end, c.station_id,
+           c.power_kw, c.label AS charger_label, v.user_id, s.name AS station_name
     FROM reservations r
     JOIN vehicles v ON r.vehicle_id = v.vehicle_id
     JOIN chargers c ON r.charger_id = c.charger_id
     JOIN stations s ON c.station_id = s.station_id
+    LEFT JOIN charging_sessions cs ON cs.reservation_id = r.reservation_id AND cs.end_time IS NULL
     WHERE UPPER(r.status) = 'ACTIVE'
-      AND r.slot_end <= NOW();
-  `);
+      AND (r.slot_end <= NOW() OR (cs.start_time IS NOT NULL AND
+        c.power_kw * GREATEST(EXTRACT(EPOCH FROM (LEAST(NOW(), r.slot_end) - cs.start_time)), 0) / 60 >= $1));
+  `, [DEMO_FULL_BATTERY_ENERGY_KWH]);
 
   for (const row of completedRes.rows) {
     let client = null;
@@ -118,44 +123,67 @@ async function processRemindersAndCompletions() {
       await setPostgresLockTimeout(client, getLockTimeoutMs());
       await client.query("SELECT station_id FROM stations WHERE station_id = $1 FOR UPDATE", [row.station_id]);
       await client.query("SELECT charger_id FROM chargers WHERE charger_id = $1 FOR UPDATE", [row.charger_id]);
-      await client.query(
-        "SELECT session_id FROM charging_sessions WHERE reservation_id = $1 AND end_time IS NULL FOR UPDATE",
-        [row.reservation_id]
-      );
       const currentReservation = await client.query(
-        `SELECT reservation_id FROM reservations
-         WHERE reservation_id = $1 AND UPPER(status) = 'ACTIVE' AND slot_end <= NOW()
-         FOR UPDATE`,
-        [row.reservation_id]
+        `SELECT r.reservation_id, r.slot_end, cs.session_id, cs.start_time,
+                cs.energy_kwh, cs.tariff_applied, c.power_kw, clock_timestamp() AS server_now
+         FROM reservations r
+         JOIN charging_sessions cs ON cs.reservation_id = r.reservation_id AND cs.end_time IS NULL
+         JOIN chargers c ON c.charger_id = r.charger_id
+         WHERE r.reservation_id = $1 AND UPPER(r.status) = 'ACTIVE'
+           AND (r.slot_end <= NOW() OR c.power_kw * GREATEST(EXTRACT(EPOCH FROM (LEAST(NOW(), r.slot_end) - cs.start_time)), 0) / 60 >= $2)
+         FOR UPDATE OF r, cs`,
+        [row.reservation_id, DEMO_FULL_BATTERY_ENERGY_KWH]
       );
       if (!currentReservation.rowCount) {
         await client.query("ROLLBACK");
         continue;
       }
+      const active = currentReservation.rows[0];
+      const effectiveElapsed = Math.max(0, (Math.min(new Date(active.server_now).getTime(), new Date(active.slot_end).getTime()) - new Date(active.start_time).getTime()) / 1000);
+      const finalReading = finalizeSimulatedSession({
+        startTime: active.start_time,
+        serverNow: active.server_now,
+        slotEnd: active.slot_end,
+        powerKw: active.power_kw,
+        storedEnergyKwh: active.energy_kwh,
+        requestedEnergyKwh: Number(active.power_kw) * effectiveElapsed / 60,
+        tariff: active.tariff_applied,
+      });
       await client.query(`UPDATE reservations SET status = 'COMPLETED' WHERE reservation_id = $1`, [row.reservation_id]);
       await client.query(
-        `UPDATE charging_sessions SET end_time = NOW(), end_reason = 'NORMAL_STOP'
-         WHERE reservation_id = $1 AND end_time IS NULL`,
-        [row.reservation_id]
+        `UPDATE charging_sessions SET end_time = $2, energy_kwh = $3, end_reason = $4
+         WHERE session_id = $1 AND end_time IS NULL`,
+        [active.session_id, finalReading.endTime.toISOString(), finalReading.energyKwh, finalReading.endReason]
       );
       await client.query(
         `UPDATE chargers SET status = 'AVAILABLE' WHERE charger_id = $1 AND UPPER(status) = 'OCCUPIED'`,
         [row.charger_id]
       );
-      await client.query(
-        `INSERT INTO notifications (user_id, type, message, reservation_id)
-         VALUES ($1, 'BOOKING_COMPLETED', $2, $3)`,
-        [
-          row.user_id,
-          `Booking Completed: Your charging session at ${row.station_name} has completed.`,
-          row.reservation_id,
-        ]
-      );
+      const completionNotice = await notifyDemoSessionCompleted(client, {
+        userId: row.user_id,
+        stationName: row.station_name,
+        chargerLabel: row.charger_label,
+        reservationId: row.reservation_id,
+        sessionId: active.session_id,
+        endReason: finalReading.endReason,
+        energyKwh: finalReading.energyKwh,
+        finalCost: finalReading.finalCost,
+      });
       const nextOffer = await promoteNextQueuedUser(client, row.station_id, row.charger_id);
       await client.query("COMMIT");
 
-      publishToUser(row.user_id, "SESSION_COMPLETED", { reservationId: row.reservation_id });
-      publishToStationOperator(row.station_id, "SESSION_COMPLETED", { stationId: row.station_id, reservationId: row.reservation_id });
+      const completionPayload = {
+        stationId: row.station_id,
+        reservationId: row.reservation_id,
+        sessionId: active.session_id,
+        endReason: finalReading.endReason,
+        energyKwh: finalReading.energyKwh,
+        tariff: finalReading.tariff,
+        finalCost: finalReading.finalCost,
+      };
+      publishToUser(row.user_id, "SESSION_COMPLETED", completionPayload);
+      if (completionNotice.created) publishToUser(row.user_id, "NOTIFICATION_CREATED", { type: "SESSION_COMPLETED", reservationId: row.reservation_id });
+      publishToStationOperator(row.station_id, "SESSION_COMPLETED", completionPayload);
       publishStationAvailability("CHARGER_STATUS_CHANGED", { stationId: row.station_id, chargerId: row.charger_id, status: "AVAILABLE" });
       if (nextOffer) emitQueueOfferEvents(nextOffer);
     } catch (err) {
@@ -374,6 +402,7 @@ async function simulateActiveChargingSessions() {
         cs.energy_kwh,
         cs.tariff_applied,
         cs.reservation_id,
+        r.slot_end,
         c.power_kw,
         c.station_id,
         v.user_id
@@ -386,9 +415,9 @@ async function simulateActiveChargingSessions() {
     `);
 
     for (const s of activeRes.rows) {
-      const elapsedHours = Math.max(0, (Date.now() - new Date(s.start_time).getTime()) / 3600000);
-      const computedKwh = Math.round(Number(s.power_kw || 22) * elapsedHours * 100) / 100;
-      const updatedKwh = Math.max(Number(s.energy_kwh || 0), computedKwh);
+      const elapsedSeconds = Math.max(0, (Math.min(Date.now(), new Date(s.slot_end).getTime()) - new Date(s.start_time).getTime()) / 1000);
+      const computedKwh = Number(s.power_kw || 22) * elapsedSeconds / 60;
+      const updatedKwh = Math.min(DEMO_FULL_BATTERY_ENERGY_KWH, Math.max(Number(s.energy_kwh || 0), computedKwh));
       const currentCost = Math.round(updatedKwh * Number(s.tariff_applied || 18.5) * 100) / 100;
 
       if (updatedKwh > Number(s.energy_kwh || 0)) {
@@ -403,7 +432,7 @@ async function simulateActiveChargingSessions() {
         reservationId: s.reservation_id,
         energy_kwh: updatedKwh,
         currentCost,
-        elapsedSeconds: Math.max(0, Math.floor((Date.now() - new Date(s.start_time).getTime()) / 1000)),
+        elapsedSeconds: Math.max(0, Math.floor(elapsedSeconds)),
       };
 
       publishToUser(s.user_id, "SESSION_UPDATED", payload);

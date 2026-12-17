@@ -10,6 +10,7 @@ import {
   publishToStationOperator,
   publishStationAvailability,
 } from "../utils/wsServer.js";
+import { BOOKING_TIME_ZONE, createKolkataDayWindow, generateKolkataSlotWindows, getKolkataDateString, isCancellationAllowed, isCheckinGraceExpired, isKolkataBookingSlot, isKolkataSlotNotStarted, overlapsReservation } from "../utils/reservationTime.js";
 
 const router = express.Router();
 
@@ -118,7 +119,7 @@ router.get("/api/stations/:id/chargers", requireAuth, async (req, res) => {
 // -------------------------------------------------------------
 router.get("/api/chargers/:id/slots", requireAuth, async (req, res) => {
   const chargerId = parseInt(req.params.id, 10);
-  const dateStr = req.query.date || new Date().toISOString().split("T")[0]; // YYYY-MM-DD
+  const dateStr = req.query.date || getKolkataDateString();
 
   if (isNaN(chargerId)) {
     return res.status(400).json({ ok: false, error: "Invalid charger ID" });
@@ -141,58 +142,55 @@ router.get("/api/chargers/:id/slots", requireAuth, async (req, res) => {
     const charger = chRes.rows[0];
     const tariff = Number(charger.tariff_per_kwh) || 15.0;
 
-    // 2. Fetch active/confirmed reservations for this charger on the requested date
-    const dayStart = `${dateStr}T00:00:00.000Z`;
-    const dayEnd = `${dateStr}T23:59:59.999Z`;
+    // Use PostgreSQL's clock and Kolkata calendar boundaries for both filtering and display.
+    const serverClock = await pool.query("SELECT clock_timestamp() AS server_now");
+    const now = new Date(serverClock.rows[0].server_now);
+    let dayWindow;
+    try {
+      dayWindow = createKolkataDayWindow(dateStr);
+    } catch (error) {
+      return res.status(400).json({ ok: false, error: error.message });
+    }
 
+    // 2. Fetch real active/confirmed reservations overlapping the Kolkata day.
     const resvRes = await pool.query(
       `SELECT reservation_id, slot_start, slot_end, status
        FROM reservations
        WHERE charger_id = $1
          AND UPPER(status) IN ('CONFIRMED', 'ACTIVE')
          AND (slot_start < $3 AND slot_end > $2)`,
-      [chargerId, dayStart, dayEnd]
+      [chargerId, dayWindow.dayStart.toISOString(), dayWindow.dayEnd.toISOString()]
     );
 
     const existingBookings = resvRes.rows;
 
-    // 3. Generate hourly charging slots from 06:00 to 22:00
+    // 3. Generate hourly slots from 08:00 through 22:00 Asia/Kolkata.
     const slots = [];
-    const now = new Date();
 
-    for (let hour = 6; hour < 22; hour++) {
-      const padHourStart = String(hour).padStart(2, "0");
-      const padHourEnd = String(hour + 1).padStart(2, "0");
-
-      const slotStart = new Date(`${dateStr}T${padHourStart}:00:00`);
-      const slotEnd = new Date(`${dateStr}T${padHourEnd}:00:00`);
+    for (const { hour, slotStart, slotEnd } of generateKolkataSlotWindows(dateStr)) {
 
       // Check if slot overlaps with any active/confirmed reservation
-      const isOccupied = existingBookings.some((b) => {
-        const bStart = new Date(b.slot_start);
-        const bEnd = new Date(b.slot_end);
-        return slotStart < bEnd && slotEnd > bStart;
-      });
+      const isOccupied = existingBookings.some((booking) => overlapsReservation(slotStart, slotEnd, booking));
 
-      // Check if slot has already passed in real-time
-      const isPast = slotEnd <= now;
+      // A slot is bookable only if it has not started yet.
+      const isPast = slotStart.getTime() < now.getTime();
 
-      // Determine visual state as required:
-      // 'available' (light grey) | 'occupied' (dark grey) | 'disabled' (muted grey)
       let state = "available";
       if (isOccupied) state = "occupied";
       else if (isPast) state = "disabled";
 
+      const timeOptions = { timeZone: BOOKING_TIME_ZONE, hour: "2-digit", minute: "2-digit", hour12: true };
+
       slots.push({
-        slotId: `${chargerId}_${dateStr}_${padHourStart}00`,
-        startTimeStr: `${padHourStart}:00`,
-        endTimeStr: `${padHourEnd}:00`,
+        slotId: `${chargerId}_${dateStr}_${String(hour).padStart(2, "0")}00`,
+        startTimeStr: slotStart.toLocaleTimeString("en-US", timeOptions),
+        endTimeStr: slotEnd.toLocaleTimeString("en-US", timeOptions),
         slotStart: slotStart.toISOString(),
         slotEnd: slotEnd.toISOString(),
-        isAvailable: state === "available",
+        isAvailable: !isOccupied && !isPast,
         isOccupied,
         isPast,
-        state, // "available" | "occupied" | "disabled"
+        state,
         tariff,
         estimatedCost: Math.round(Number(charger.power_kw) * 0.75 * tariff), // typical 45-min charging session
       });
@@ -202,6 +200,8 @@ router.get("/api/chargers/:id/slots", requireAuth, async (req, res) => {
       ok: true,
       chargerId,
       date: dateStr,
+      serverNow: now.toISOString(),
+      timeZone: BOOKING_TIME_ZONE,
       tariff,
       slots,
     });
@@ -216,13 +216,13 @@ router.get("/api/chargers/:id/slots", requireAuth, async (req, res) => {
 // Transaction-safe atomic booking creation with concurrency locking
 // -------------------------------------------------------------
 router.post("/api/bookings", requireAuth, async (req, res) => {
-  const { vehicleId, chargerId, slotStart, slotEnd } = req.body;
+  const { vehicleId, chargerId, stationId, slotDate, slotStart, slotEnd } = req.body;
   const userId = req.user.userId;
 
-  if (!vehicleId || !chargerId || !slotStart || !slotEnd) {
+  if (!vehicleId || !chargerId || !stationId || !slotDate || !slotStart || !slotEnd) {
     return res.status(400).json({
       ok: false,
-      error: "vehicleId, chargerId, slotStart, and slotEnd are all required.",
+      error: "vehicleId, stationId, chargerId, slotDate, slotStart, and slotEnd are all required.",
     });
   }
 
@@ -231,6 +231,9 @@ router.post("/api/bookings", requireAuth, async (req, res) => {
 
   if (isNaN(startDate.getTime()) || isNaN(endDate.getTime()) || endDate <= startDate) {
     return res.status(400).json({ ok: false, error: "Invalid slot time range." });
+  }
+  if (!isKolkataBookingSlot(slotDate, startDate, endDate)) {
+    return res.status(400).json({ ok: false, error: "Choose a valid one-hour slot between 08:00 AM and 10:00 PM Asia/Kolkata." });
   }
 
   // Enforce rule: Users cannot book with another user's vehicle
@@ -262,6 +265,18 @@ router.post("/api/bookings", requireAuth, async (req, res) => {
     if (!charger) {
       await client.query("ROLLBACK");
       return res.status(404).json({ ok: false, error: "Charger bay not found." });
+    }
+    if (Number(charger.station_id) !== Number(stationId)) {
+      await client.query("ROLLBACK");
+      transactionOpen = false;
+      return res.status(400).json({ ok: false, error: "The selected charger does not belong to the selected station." });
+    }
+
+    const bookingClock = await client.query("SELECT clock_timestamp() AS server_now");
+    if (!isKolkataSlotNotStarted(bookingClock.rows[0].server_now, startDate)) {
+      await client.query("ROLLBACK");
+      transactionOpen = false;
+      return res.status(400).json({ ok: false, error: "This slot has already started. Please choose a future slot." });
     }
 
     // 2. Verify charger operational status
@@ -382,6 +397,7 @@ router.get("/api/me/bookings", requireAuth, async (req, res) => {
         r.slot_end,
         r.status,
         COALESCE(r.payment_status, 'PENDING') AS payment_status,
+        to_jsonb(r)->>'checkin_code' AS checkin_code,
         r.created_at,
         v.registration_no,
         vc.code AS vehicle_category,
@@ -419,7 +435,7 @@ router.get("/api/me/bookings", requireAuth, async (req, res) => {
 
 // -------------------------------------------------------------
 // 5. POST /api/bookings/:id/cancel
-// Cancels an active or confirmed reservation
+// Cancels a confirmed reservation only before the 30-minute cutoff.
 // -------------------------------------------------------------
 router.post("/api/bookings/:id/cancel", requireAuth, async (req, res) => {
   const reservationId = parseInt(req.params.id, 10);
@@ -452,7 +468,7 @@ router.post("/api/bookings/:id/cancel", requireAuth, async (req, res) => {
     await client.query("SELECT charger_id FROM chargers WHERE charger_id = $1 FOR UPDATE", [location.rows[0].charger_id]);
 
     const bookingRes = await client.query(
-      `SELECT r.reservation_id, r.booking_code, r.status, r.charger_id,
+      `SELECT r.reservation_id, r.booking_code, r.status, r.charger_id, r.slot_start,
               v.user_id, c.label AS charger_label, s.name AS station_name
        FROM reservations r
        JOIN vehicles v ON v.vehicle_id = r.vehicle_id
@@ -477,6 +493,17 @@ router.post("/api/bookings/:id/cancel", requireAuth, async (req, res) => {
       await client.query("ROLLBACK");
       transactionOpen = false;
       return res.status(404).json({ ok: false, error: "Booking not found or cannot be cancelled." });
+    }
+
+    const cutoffCheck = await client.query(
+      `SELECT clock_timestamp() AS server_now,
+              ($1::timestamptz - INTERVAL '30 minutes') AS cutoff`,
+      [booking.slot_start]
+    );
+    if (!isCancellationAllowed(cutoffCheck.rows[0].server_now, booking.slot_start)) {
+      await client.query("ROLLBACK");
+      transactionOpen = false;
+      return res.status(409).json({ ok: false, error: "Cancellation is available only before 30 minutes prior to the slot start." });
     }
 
     await client.query("UPDATE reservations SET status = 'CANCELLED' WHERE reservation_id = $1", [reservationId]);
@@ -510,256 +537,10 @@ router.post("/api/bookings/:id/cancel", requireAuth, async (req, res) => {
   }
 });
 
-// -------------------------------------------------------------
-// 6. POST /api/bookings/:id/checkin
-// Checks in a CONFIRMED reservation within its allowed window, locks charger
-// as OCCUPIED, and starts a live charging session.
-// -------------------------------------------------------------
-router.post("/api/bookings/:id/checkin", requireAuth, async (req, res) => {
-  const reservationId = parseInt(req.params.id, 10);
-  const userId = req.user.userId;
-  const stationIdFromQr = Number(req.body?.stationId);
-  const chargerIdFromQr = Number(req.body?.chargerId);
-
-  if (isNaN(reservationId)) {
-    return res.status(400).json({ ok: false, error: "Invalid booking ID" });
-  }
-
-  let client = null;
-  let releaseStation = null;
-  let transactionOpen = false;
-  try {
-    const stationLookup = await pool.query(
-      `SELECT c.station_id, c.charger_id FROM reservations r
-       JOIN chargers c ON c.charger_id = r.charger_id
-       WHERE r.reservation_id = $1`,
-      [reservationId]
-    );
-    if (!stationLookup.rowCount) return res.status(404).json({ ok: false, error: "Reservation not found." });
-
-    const stationId = stationLookup.rows[0].station_id;
-    const lockTimeoutMs = getLockTimeoutMs();
-    releaseStation = await req.app.locals.osEngine.acquireStationQueuePermit(stationId, lockTimeoutMs);
-    client = await pool.connect();
-    await client.query("BEGIN");
-    transactionOpen = true;
-    await setPostgresLockTimeout(client, lockTimeoutMs);
-    await client.query("SELECT station_id FROM stations WHERE station_id = $1 FOR UPDATE", [stationId]);
-    await client.query("SELECT charger_id FROM chargers WHERE charger_id = $1 FOR UPDATE", [stationLookup.rows[0].charger_id]);
-
-    const rRes = await client.query(
-      `SELECT
-         r.reservation_id,
-         r.booking_code,
-         r.slot_start,
-         r.slot_end,
-         r.status,
-         r.charger_id,
-         v.user_id,
-         c.status AS charger_status,
-         c.label AS charger_label,
-         s.station_id,
-         s.name AS station_name,
-         COALESCE(s.tariff_per_kwh, 18.50) AS tariff_per_kwh
-       FROM reservations r
-       JOIN vehicles v ON r.vehicle_id = v.vehicle_id
-       JOIN chargers c ON r.charger_id = c.charger_id
-       JOIN stations s ON c.station_id = s.station_id
-       WHERE r.reservation_id = $1
-       FOR UPDATE OF r`,
-      [reservationId]
-    );
-
-    if (rRes.rowCount === 0) {
-      await client.query("ROLLBACK");
-      return res.status(404).json({ ok: false, error: "Reservation not found." });
-    }
-
-    const resv = rRes.rows[0];
-    if (!Number.isInteger(stationIdFromQr) || !Number.isInteger(chargerIdFromQr) ||
-        stationIdFromQr !== Number(resv.station_id) || chargerIdFromQr !== Number(resv.charger_id)) {
-      await client.query("ROLLBACK");
-      return res.status(400).json({ ok: false, error: "Check-in code does not match this reservation's station and charger." });
-    }
-    if (Number(resv.user_id) !== Number(userId)) {
-      await client.query("ROLLBACK");
-      return res.status(403).json({ ok: false, error: "Unauthorized." });
-    }
-
-    const reservationStatus = String(resv.status).toUpperCase();
-    const now = new Date();
-    const slotStart = new Date(resv.slot_start);
-    const noShowDeadline = new Date(slotStart.getTime() + 15 * 60 * 1000);
-
-    // Late arrivals are returned to the ordinary FIFO queue. The queue row has
-    // no reservation_id so it does not receive fault-displaced priority.
-    if (reservationStatus === "NO_SHOW" || (reservationStatus === "CONFIRMED" && now > noShowDeadline)) {
-      if (reservationStatus === "CONFIRMED") {
-        await client.query(
-          "UPDATE reservations SET status = 'NO_SHOW' WHERE reservation_id = $1",
-          [reservationId]
-        );
-        await client.query(
-          `INSERT INTO notifications (user_id, type, message, reservation_id)
-           VALUES ($1, 'NO_SHOW', $2, $3)`,
-          [userId, `Booking ${resv.booking_code} passed the 15-minute check-in grace period. You have been added to the station queue.`, reservationId]
-        );
-      }
-
-      let queueEntry = (await client.query(
-        `SELECT queue_id, status, join_time FROM waiting_queue_entries
-         WHERE station_id = $1 AND vehicle_id = (
-           SELECT vehicle_id FROM reservations WHERE reservation_id = $2
-         ) AND UPPER(status) IN ('WAITING', 'ASSIGNED')
-         ORDER BY queue_id LIMIT 1 FOR UPDATE`,
-        [stationId, reservationId]
-      )).rows[0];
-
-      if (!queueEntry) {
-        queueEntry = (await client.query(
-          `INSERT INTO waiting_queue_entries (station_id, vehicle_id, status)
-           SELECT $1, vehicle_id, 'WAITING' FROM reservations WHERE reservation_id = $2
-           RETURNING queue_id, status, join_time`,
-          [stationId, reservationId]
-        )).rows[0];
-      }
-
-      const lateArrivalOffer = await promoteNextQueuedUser(client, stationId, null);
-      if (lateArrivalOffer?.queueId === queueEntry.queue_id) {
-        queueEntry.status = "ASSIGNED";
-      }
-
-      await client.query("COMMIT");
-      transactionOpen = false;
-      publishToUser(userId, "QUEUE_UPDATED", { stationId, queueId: queueEntry.queue_id, status: queueEntry.status });
-      publishToStationOperator(stationId, "QUEUE_UPDATED", { stationId });
-      if (lateArrivalOffer) emitQueueOfferEvents(lateArrivalOffer);
-      if (reservationStatus === "CONFIRMED") {
-        publishToUser(userId, "NOTIFICATION_CREATED", { type: "NO_SHOW", reservationId });
-      }
-      return res.status(202).json({
-        ok: true,
-        lateArrival: true,
-        message: String(queueEntry.status).toUpperCase() === "ASSIGNED"
-          ? "Your queue offer is active. Accept it before it expires."
-          : "The check-in grace period passed. You have been placed in the station queue.",
-        queueEntry,
-      });
-    }
-
-    if (reservationStatus !== "CONFIRMED") {
-      await client.query("ROLLBACK");
-      return res.status(400).json({ ok: false, error: `Cannot check in a ${resv.status} reservation.` });
-    }
-
-    // S1 use case opens check-in 10 minutes before start; clamp stored check-in
-    // time to slot_start because the database requires checked_in_at >= slot_start.
-    const slotEnd = new Date(resv.slot_end);
-    const earliestCheckin = new Date(slotStart.getTime() - 10 * 60 * 1000);
-
-    if (now < earliestCheckin) {
-      await client.query("ROLLBACK");
-      return res.status(400).json({
-        ok: false,
-        error: "Check-in is allowed starting 10 minutes before your scheduled slot.",
-      });
-    }
-    if (now > slotEnd) {
-      await client.query("ROLLBACK");
-      return res.status(400).json({ ok: false, error: "This reservation slot has already ended." });
-    }
-
-    const chStatus = String(resv.charger_status || "").toUpperCase();
-    if (["FAULT", "OFFLINE", "OCCUPIED"].includes(chStatus)) {
-      await client.query("ROLLBACK");
-      return res.status(409).json({
-        ok: false,
-        error: `Charger ${resv.charger_label} is currently ${chStatus}.`,
-      });
-    }
-
-    await client.query(
-      `UPDATE reservations
-       SET status = 'ACTIVE',
-           checked_in_at = GREATEST(NOW(), slot_start)
-       WHERE reservation_id = $1`,
-      [reservationId]
-    );
-    await client.query(
-      `UPDATE waiting_queue_entries
-       SET status = 'SERVED'
-       WHERE offered_reservation_id = $1 AND UPPER(status) = 'ASSIGNED'`,
-      [reservationId]
-    );
-
-    await client.query(
-      `UPDATE chargers SET status = 'OCCUPIED' WHERE charger_id = $1`,
-      [resv.charger_id]
-    );
-
-    const sessRes = await client.query(
-      `INSERT INTO charging_sessions (reservation_id, start_time, energy_kwh, tariff_applied)
-       VALUES ($1, NOW(), 0.00, $2)
-       ON CONFLICT (reservation_id) DO UPDATE SET start_time = EXCLUDED.start_time
-       RETURNING session_id, start_time, energy_kwh, tariff_applied`,
-      [reservationId, resv.tariff_per_kwh]
-    );
-
-    const session = sessRes.rows[0];
-
-    await client.query(
-      `INSERT INTO notifications (user_id, type, message, reservation_id)
-       VALUES ($1, 'SESSION_STARTED', $2, $3)`,
-      [
-        userId,
-        `Charging started for ${resv.booking_code} at ${resv.station_name} (Bay ${resv.charger_label}).`,
-        reservationId,
-      ]
-    );
-
-    await client.query("COMMIT");
-    transactionOpen = false;
-
-    publishToUser(userId, "SESSION_STARTED", {
-      sessionId: session.session_id,
-      reservationId,
-      stationName: resv.station_name,
-      chargerLabel: resv.charger_label,
-    });
-    publishToStationOperator(resv.station_id, "SESSION_STARTED", {
-      stationId: resv.station_id,
-      sessionId: session.session_id,
-      chargerId: resv.charger_id,
-    });
-    publishToStationOperator(resv.station_id, "CHARGER_STATUS_CHANGED", {
-      stationId: resv.station_id,
-      chargerId: resv.charger_id,
-      status: "OCCUPIED",
-    });
-    publishStationAvailability("CHARGER_STATUS_CHANGED", {
-      stationId: resv.station_id,
-      chargerId: resv.charger_id,
-      status: "OCCUPIED",
-    });
-
-    res.json({
-      ok: true,
-      message: "Checked in! Charging session started.",
-      session,
-    });
-  } catch (err) {
-    if (client && transactionOpen) {
-      try { await client.query("ROLLBACK"); } catch { /* preserve original error */ }
-      transactionOpen = false;
-    }
-    console.error("Check-in error:", err);
-    const concurrencyResponse = respondToConcurrencyError(res, err, "Station check-in");
-    if (concurrencyResponse) return concurrencyResponse;
-    res.status(500).json({ ok: false, error: "Check-in failed: " + err.message });
-  } finally {
-    client?.release();
-    releaseStation?.();
-  }
-});
+// Session activation is intentionally operator-only. The reservation owner receives
+// a six-digit code after demo payment and presents it to the station operator.
+router.post("/api/bookings/:id/checkin", requireAuth, (_req, res) =>
+  res.status(403).json({ ok: false, error: "Check-in must be verified by the station operator using your reservation code." })
+);
 
 export default router;

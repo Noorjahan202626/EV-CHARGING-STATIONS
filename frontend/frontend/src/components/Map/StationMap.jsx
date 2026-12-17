@@ -1,5 +1,5 @@
 // src/components/Map/StationMap.jsx
-import React, { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   MapContainer,
   TileLayer,
@@ -261,6 +261,7 @@ export default function StationMap({
   onStationSelect,
   selectedStationId,
   routeData,
+  prioritizeCompatibility = false,
 }) {
   // ----- stations -----
   const [fetchedStations, setFetchedStations] = useState([]);
@@ -463,9 +464,12 @@ export default function StationMap({
       result.push({ ...s, _pos: pos, _distKm: dist });
     }
 
-    result.sort((a, b) => a._distKm - b._distKm);
+    result.sort((a, b) => {
+      if (prioritizeCompatibility && a.vehicleCompatible !== b.vehicleCompatible) return a.vehicleCompatible ? -1 : 1;
+      return a._distKm - b._distKm;
+    });
     return { nearby: result.slice(0, MAX_MARKERS), totalWithin: result.length };
-  }, [stations, filter, userLat, userLng, radiusKm]);
+  }, [stations, filter, userLat, userLng, radiusKm, prioritizeCompatibility]);
 
   const selected = nearby.find((s, i) => (s.id ?? s._id ?? i) === selectedId) || null;
 
@@ -589,24 +593,20 @@ export default function StationMap({
               <Polyline
                 positions={routeData.coordinates}
                 pathOptions={{
-                  color: "#059669", // Emerald green for Dijkstra shortest path
+                  color: routeData.roadFallback ? "#2563eb" : routeData.fallback ? "#d97706" : "#059669",
                   weight: 5,
                   opacity: 0.9,
+                  dashArray: routeData.fallback && !routeData.roadFallback ? "8, 6" : undefined,
                   lineCap: "round",
                   lineJoin: "round",
                 }}
               >
                 <Tooltip permanent direction="center">
-                  🛣️ {routeData.distanceKm} km ({Math.round(routeData.durationMinutes)} mins via Dijkstra)
-                </Tooltip>
-              </Polyline>
-            ) : selected ? (
-              <Polyline
-                positions={[userLocation, selected._pos]}
-                pathOptions={{ color: "#2563eb", weight: 3, dashArray: "8, 6" }}
-              >
-                <Tooltip permanent direction="center">
-                  {formatDistance(selected._distKm)}
+                  {routeData.roadFallback
+                    ? `OSRM road route · ${routeData.distanceKm} km`
+                    : routeData.fallback
+                      ? `Straight-line estimate · ${routeData.distanceKm} km`
+                      : `Dijkstra road route · ${routeData.distanceKm} km (${Math.round(routeData.durationMinutes)} mins)`}
                 </Tooltip>
               </Polyline>
             ) : null}
@@ -630,6 +630,11 @@ export default function StationMap({
                   <Popup>
                     <div style={{ minWidth: "185px" }}>
                       <strong className="text-dark">{station.name}</strong>
+                      {typeof station.vehicleCompatible === "boolean" && (
+                        <div className={`small fw-semibold ${station.vehicleCompatible ? "text-success" : "text-secondary"}`}>
+                          {station.vehicleCompatibilityReason}
+                        </div>
+                      )}
                       <br />
                       <span className="text-muted small">{station.address}</span>
                       <hr className="my-1" />

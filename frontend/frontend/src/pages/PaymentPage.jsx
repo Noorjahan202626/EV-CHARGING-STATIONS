@@ -1,5 +1,5 @@
 // frontend/src/pages/PaymentPage.jsx
-import React, { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo } from "react";
 import { useParams, useNavigate, useLocation, Link } from "react-router-dom";
 import Navbar from "../components/Landing/Navbar";
 
@@ -37,16 +37,7 @@ export default function PaymentPage() {
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState(null);
 
-  // Payment form state
-  const [paymentMethod, setPaymentMethod] = useState("CARD"); // 'CARD' or 'UPI'
-  const [cardNumber, setCardNumber] = useState("");
-  const [expiry, setExpiry] = useState("");
-  const [cvv, setCvv] = useState("");
-  const [cardholderName, setCardholderName] = useState("");
-  const [upiId, setUpiId] = useState("");
-
-  // Validation errors
-  const [errors, setErrors] = useState({});
+  // This is an explicitly simulated payment; no card or UPI credentials are collected.
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [paymentError, setPaymentError] = useState(null);
 
@@ -61,10 +52,10 @@ export default function PaymentPage() {
       headers: authHeaders,
     })
       .then((res) => {
-        if (!res.ok) {
-          throw new Error(`Failed to load reservation details (${res.status})`);
-        }
-        return res.json();
+        return res.json().catch(() => ({})).then((data) => {
+          if (!res.ok) throw new Error(data.error || `Failed to load reservation details (${res.status})`);
+          return data;
+        });
       })
       .then((data) => {
         if (data.ok && data.reservation) {
@@ -90,73 +81,11 @@ export default function PaymentPage() {
       .finally(() => setLoading(false));
   }, [reservationId, token]);
 
-  // Card formatting helpers
-  const handleCardNumberChange = (e) => {
-    const raw = e.target.value.replace(/\D/g, "").slice(0, 16);
-    const formatted = raw.replace(/(\d{4})/g, "$1 ").trim();
-    setCardNumber(formatted);
-    if (errors.cardNumber) setErrors((prev) => ({ ...prev, cardNumber: null }));
-  };
-
-  const handleExpiryChange = (e) => {
-    let raw = e.target.value.replace(/\D/g, "").slice(0, 4);
-    if (raw.length >= 3) {
-      raw = raw.slice(0, 2) + "/" + raw.slice(2);
-    }
-    setExpiry(raw);
-    if (errors.expiry) setErrors((prev) => ({ ...prev, expiry: null }));
-  };
-
-  const handleCvvChange = (e) => {
-    const raw = e.target.value.replace(/\D/g, "").slice(0, 3);
-    setCvv(raw);
-    if (errors.cvv) setErrors((prev) => ({ ...prev, cvv: null }));
-  };
-
-  // Client-side validations
-  const validateForm = () => {
-    const newErrors = {};
-
-    if (paymentMethod === "CARD") {
-      const cleanNum = cardNumber.replace(/\s/g, "");
-      if (!cleanNum || cleanNum.length !== 16) {
-        newErrors.cardNumber = "Please enter a valid 16-digit card number.";
-      }
-
-      if (!expiry || !/^(0[1-9]|1[0-2])\/\d{2}$/.test(expiry)) {
-        newErrors.expiry = "Enter a valid expiry date (MM/YY).";
-      } else {
-        const [m, y] = expiry.split("/");
-        const expDate = new Date(2000 + parseInt(y, 10), parseInt(m, 10), 0, 23, 59, 59);
-        if (expDate < new Date()) {
-          newErrors.expiry = "Card has expired.";
-        }
-      }
-
-      if (!cvv || cvv.length !== 3) {
-        newErrors.cvv = "Enter 3-digit CVV.";
-      }
-
-      if (!cardholderName.trim() || cardholderName.trim().length < 3) {
-        newErrors.cardholderName = "Cardholder name must be at least 3 characters.";
-      }
-    } else if (paymentMethod === "UPI") {
-      const upiRegex = /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/;
-      if (!upiId.trim() || !upiRegex.test(upiId.trim())) {
-        newErrors.upiId = "Please enter a valid UPI ID (e.g. username@bank).";
-      }
-    }
-
-    setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
-  };
-
   // Handle Payment Submission
   const handlePaymentSubmit = async (e) => {
     e.preventDefault();
     setPaymentError(null);
 
-    if (!validateForm()) return;
     if (isSubmitting) return;
 
     setIsSubmitting(true);
@@ -164,17 +93,7 @@ export default function PaymentPage() {
     try {
       const payload = {
         reservationId: parseInt(reservationId, 10),
-        paymentMethod,
-        ...(paymentMethod === "CARD"
-          ? {
-              cardDetails: {
-                cardNumber: cardNumber.replace(/\s/g, ""),
-                expiry,
-                cvv,
-                cardholderName: cardholderName.trim(),
-              },
-            }
-          : { upiId: upiId.trim() }),
+        paymentMethod: "DEMO",
       };
 
       const res = await fetch("/api/payments", {
@@ -463,214 +382,13 @@ export default function PaymentPage() {
                   </div>
                 </div>
 
-                {/* Payment Method Tabs */}
-                <div className="mb-4">
-                  <label className="form-label fw-bold text-dark mb-2">Select Payment Method</label>
-                  <div className="row g-2">
-                    <div className="col-6">
-                      <button
-                        type="button"
-                        className={`btn w-100 py-3 text-start d-flex align-items-center justify-content-between ${
-                          paymentMethod === "CARD" ? "border-success shadow-sm" : "border"
-                        }`}
-                        style={{
-                          backgroundColor: paymentMethod === "CARD" ? "#ecfdf5" : "#ffffff",
-                          borderWidth: paymentMethod === "CARD" ? "2px" : "1px",
-                          borderRadius: "10px",
-                        }}
-                        onClick={() => {
-                          setPaymentMethod("CARD");
-                          setErrors({});
-                        }}
-                      >
-                        <div className="d-flex align-items-center gap-2">
-                          <i className="bi bi-credit-card-2-front-fill fs-4 text-success"></i>
-                          <div>
-                            <div className="fw-bold text-dark small">Credit / Debit Card</div>
-                            <small className="text-muted" style={{ fontSize: "0.75rem" }}>
-                              Visa, Mastercard, RuPay
-                            </small>
-                          </div>
-                        </div>
-                        <input
-                          type="radio"
-                          className="form-check-input"
-                          checked={paymentMethod === "CARD"}
-                          readOnly
-                        />
-                      </button>
-                    </div>
-
-                    <div className="col-6">
-                      <button
-                        type="button"
-                        className={`btn w-100 py-3 text-start d-flex align-items-center justify-content-between ${
-                          paymentMethod === "UPI" ? "border-success shadow-sm" : "border"
-                        }`}
-                        style={{
-                          backgroundColor: paymentMethod === "UPI" ? "#ecfdf5" : "#ffffff",
-                          borderWidth: paymentMethod === "UPI" ? "2px" : "1px",
-                          borderRadius: "10px",
-                        }}
-                        onClick={() => {
-                          setPaymentMethod("UPI");
-                          setErrors({});
-                        }}
-                      >
-                        <div className="d-flex align-items-center gap-2">
-                          <i className="bi bi-phone-fill fs-4 text-primary"></i>
-                          <div>
-                            <div className="fw-bold text-dark small">UPI Payment</div>
-                            <small className="text-muted" style={{ fontSize: "0.75rem" }}>
-                              GPay, PhonePe, Paytm
-                            </small>
-                          </div>
-                        </div>
-                        <input
-                          type="radio"
-                          className="form-check-input"
-                          checked={paymentMethod === "UPI"}
-                          readOnly
-                        />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* PAYMENT FORM */}
                 <form onSubmit={handlePaymentSubmit}>
-                  {paymentMethod === "CARD" && (
-                    <div className="space-y-3">
-                      {/* Card Number */}
-                      <div className="mb-3">
-                        <label className="form-label small fw-semibold text-dark">
-                          Card Number
-                        </label>
-                        <div className="input-group">
-                          <span className="input-group-text bg-white border-end-0">
-                            <i className="bi bi-credit-card text-muted"></i>
-                          </span>
-                          <input
-                            type="text"
-                            className={`form-control border-start-0 ${
-                              errors.cardNumber ? "is-invalid" : ""
-                            }`}
-                            placeholder="4532 0123 4567 8910"
-                            value={cardNumber}
-                            onChange={handleCardNumberChange}
-                            maxLength={19}
-                          />
-                          <span className="input-group-text bg-white gap-2">
-                            <span className="badge bg-primary text-white" style={{ fontSize: "0.65rem" }}>
-                              VISA
-                            </span>
-                            <span className="badge bg-danger text-white" style={{ fontSize: "0.65rem" }}>
-                              MC
-                            </span>
-                          </span>
-                        </div>
-                        {errors.cardNumber && (
-                          <div className="text-danger small mt-1">{errors.cardNumber}</div>
-                        )}
-                      </div>
-
-                      {/* Expiry & CVV */}
-                      <div className="row g-3 mb-3">
-                        <div className="col-6">
-                          <label className="form-label small fw-semibold text-dark">
-                            Expiry Date
-                          </label>
-                          <input
-                            type="text"
-                            className={`form-control ${errors.expiry ? "is-invalid" : ""}`}
-                            placeholder="MM/YY"
-                            value={expiry}
-                            onChange={handleExpiryChange}
-                            maxLength={5}
-                          />
-                          {errors.expiry && (
-                            <div className="text-danger small mt-1">{errors.expiry}</div>
-                          )}
-                        </div>
-
-                        <div className="col-6">
-                          <label className="form-label small fw-semibold text-dark">
-                            CVV
-                          </label>
-                          <input
-                            type="password"
-                            className={`form-control ${errors.cvv ? "is-invalid" : ""}`}
-                            placeholder="•••"
-                            value={cvv}
-                            onChange={handleCvvChange}
-                            maxLength={3}
-                          />
-                          {errors.cvv && (
-                            <div className="text-danger small mt-1">{errors.cvv}</div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Cardholder Name */}
-                      <div className="mb-4">
-                        <label className="form-label small fw-semibold text-dark">
-                          Cardholder Name
-                        </label>
-                        <input
-                          type="text"
-                          className={`form-control ${errors.cardholderName ? "is-invalid" : ""}`}
-                          placeholder="Name as printed on card"
-                          value={cardholderName}
-                          onChange={(e) => {
-                            setCardholderName(e.target.value);
-                            if (errors.cardholderName)
-                              setErrors((prev) => ({ ...prev, cardholderName: null }));
-                          }}
-                        />
-                        {errors.cardholderName && (
-                          <div className="text-danger small mt-1">{errors.cardholderName}</div>
-                        )}
-                      </div>
+                  <div className="alert alert-info d-flex align-items-start gap-2 mb-4" role="status">
+                    <i className="bi bi-info-circle-fill mt-1"></i>
+                    <div>
+                      <strong>Demo payment</strong>
+                      <div>No card number, expiry date, CVV, name, or UPI credentials are needed. Press the button to simulate payment for this reservation.</div>
                     </div>
-                  )}
-
-                  {paymentMethod === "UPI" && (
-                    <div className="mb-4">
-                      <label className="form-label small fw-semibold text-dark">
-                        Virtual Payment Address (UPI ID)
-                      </label>
-                      <div className="input-group">
-                        <span className="input-group-text bg-white border-end-0">
-                          <i className="bi bi-qr-code text-muted"></i>
-                        </span>
-                        <input
-                          type="text"
-                          className={`form-control border-start-0 ${
-                            errors.upiId ? "is-invalid" : ""
-                          }`}
-                          placeholder="UPI ID (e.g. username@bank)"
-                          value={upiId}
-                          onChange={(e) => {
-                            setUpiId(e.target.value);
-                            if (errors.upiId) setErrors((prev) => ({ ...prev, upiId: null }));
-                          }}
-                        />
-                      </div>
-                      <small className="text-muted d-block mt-1">
-                        Supported handles: @okaxis, @okhdfcbank, @oksbi, @paytm, @ybl, etc.
-                      </small>
-                      {errors.upiId && (
-                        <div className="text-danger small mt-1">{errors.upiId}</div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Security Notice */}
-                  <div className="d-flex align-items-center gap-2 p-2 bg-light rounded mb-4 text-muted small">
-                    <i className="bi bi-shield-check text-success fs-5"></i>
-                    <span>
-                      Simulated secure academic transaction. Raw CVV is never stored in PostgreSQL.
-                    </span>
                   </div>
 
                   {/* Submit Button */}
@@ -684,10 +402,10 @@ export default function PaymentPage() {
                       {isSubmitting ? (
                         <>
                           <span className="spinner-border spinner-border-sm me-2"></span>
-                          Processing Secure Payment...
+                          Processing Demo Payment...
                         </>
                       ) : (
-                        `Pay ₹${reservation.pricing.totalAmount.toFixed(2)} & Confirm`
+                        `Simulate Demo Payment · ₹${reservation.pricing.totalAmount.toFixed(2)}`
                       )}
                     </button>
                     <Link

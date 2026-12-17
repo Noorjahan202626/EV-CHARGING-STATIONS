@@ -116,10 +116,11 @@ router.get("/api/dashboard/vehicles", requireAuth, async (req, res) => {
          v.vehicle_id AS id,
          v.registration_no,
          v.model,
-         v.manufacturer,
+         v.make AS manufacturer,
          v.is_default,
-         v.image_url,
+         v.category_id,
          vc.code AS category_code,
+         COALESCE(array_agg(DISTINCT ct.connector_type_id) FILTER (WHERE ct.connector_type_id IS NOT NULL), '{}') AS connector_type_ids,
          COALESCE(
            jsonb_agg(
              DISTINCT jsonb_build_object(
@@ -135,7 +136,7 @@ router.get("/api/dashboard/vehicles", requireAuth, async (req, res) => {
        LEFT JOIN vehicle_connector_compatibility vcc ON v.vehicle_id = vcc.vehicle_id
        LEFT JOIN connector_types ct ON vcc.connector_type_id = ct.connector_type_id
        WHERE v.user_id = $1
-       GROUP BY v.vehicle_id, v.registration_no, v.model, v.manufacturer, v.is_default, v.image_url, vc.code
+       GROUP BY v.vehicle_id, v.registration_no, v.model, v.make, v.is_default, v.category_id, vc.code
        ORDER BY v.is_default DESC, v.vehicle_id ASC`,
       [userId]
     );
@@ -157,7 +158,7 @@ router.post("/api/dashboard/vehicles", requireAuth, async (req, res) => {
   try {
     await client.query("BEGIN");
     const vRes = await client.query(
-      `INSERT INTO vehicles (registration_no, user_id, category_id, model, manufacturer)
+      `INSERT INTO vehicles (registration_no, user_id, category_id, model, make)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING vehicle_id`,
       [registration_no.toUpperCase(), userId, category_id, model || null, manufacturer || null]

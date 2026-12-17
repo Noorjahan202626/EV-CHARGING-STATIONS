@@ -6,20 +6,19 @@ const USER_NAV_ITEMS = [
   { to: '/stations', icon: 'bi-geo-alt-fill', label: 'Find Stations' },
   { to: '/my-bookings', icon: 'bi-calendar-check-fill', label: 'My Bookings' },
   { to: '/vehicles', icon: 'bi-car-front-fill', label: 'My Vehicles' },
-  { to: '/payments', icon: 'bi-credit-card-fill', label: 'Payments & Transactions' },
-  { to: '/charging-history', icon: 'bi-lightning-charge-fill', label: 'Charging History' },
-  { to: '/notifications', icon: 'bi-bell-fill', label: 'Notifications' },
+  { to: '/payments', icon: 'bi-credit-card-fill', label: 'Payment History' },
   { to: '/profile', icon: 'bi-person-fill', label: 'My Profile' },
-  { to: '/settings', icon: 'bi-gear-fill', label: 'Settings' },
 ];
 
 const OPERATOR_NAV_ITEMS = [
   { to: '/operator', icon: 'bi-speedometer2', label: 'Operator Control' },
-  { to: '/os-engine', icon: 'bi-cpu-fill', label: 'OS Engine Lab' },
-  { to: '/stations', icon: 'bi-geo-alt-fill', label: 'Station Map' },
   { to: '/notifications', icon: 'bi-bell-fill', label: 'Notifications' },
   { to: '/profile', icon: 'bi-person-fill', label: 'My Profile' },
-  { to: '/settings', icon: 'bi-gear-fill', label: 'Settings' },
+];
+
+const ADMIN_NAV_ITEMS = [
+  { to: '/os-engine', icon: 'bi-cpu-fill', label: 'OS Engine Lab' },
+  { to: '/profile', icon: 'bi-person-fill', label: 'My Profile' },
 ];
 
 export default function Sidebar({ open = false, onClose }) {
@@ -32,7 +31,7 @@ export default function Sidebar({ open = false, onClose }) {
     }
   })();
 
-  const navItems = role === 'OPERATOR' || role === 'ADMIN' ? OPERATOR_NAV_ITEMS : USER_NAV_ITEMS;
+  const navItems = role === 'ADMIN' ? ADMIN_NAV_ITEMS : role === 'OPERATOR' ? OPERATOR_NAV_ITEMS : USER_NAV_ITEMS;
 
   const handleLogout = () => {
     localStorage.removeItem('token');

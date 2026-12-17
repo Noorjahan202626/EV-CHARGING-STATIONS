@@ -1,5 +1,6 @@
 // backend/routes/payments.js
 import express from "express";
+import { randomInt } from "node:crypto";
 import { pool } from "../db.js";
 import { requireAuth } from "../middleware/auth.js";
 import { publishToUser, publishToStationOperator } from "../utils/wsServer.js";
@@ -30,10 +31,10 @@ function calculateReservationPricing(tariffPerKwh, actualEnergyKwh = null) {
 // Retrieves full reservation, station, vehicle, and tariff details for payment
 // -------------------------------------------------------------
 router.get("/api/reservations/:id/payment-details", requireAuth, async (req, res) => {
-  const reservationId = parseInt(req.params.id, 10);
+  const reservationId = Number(req.params.id);
   const userId = req.user.userId;
 
-  if (isNaN(reservationId)) {
+  if (!Number.isSafeInteger(reservationId) || reservationId <= 0) {
     return res.status(400).json({ ok: false, error: "Invalid reservation ID." });
   }
 
@@ -46,6 +47,7 @@ router.get("/api/reservations/:id/payment-details", requireAuth, async (req, res
         r.slot_end,
         r.status AS reservation_status,
         COALESCE(r.payment_status, 'PENDING') AS payment_status,
+        to_jsonb(r)->>'checkin_code' AS checkin_code,
         r.created_at,
         v.vehicle_id,
         v.registration_no,
@@ -63,9 +65,9 @@ router.get("/api/reservations/:id/payment-details", requireAuth, async (req, res
         s.longitude AS station_longitude,
         COALESCE(s.tariff_per_kwh, 18.50) AS tariff_per_kwh,
         p.payment_id,
-        p.transaction_id,
+        to_jsonb(p)->>'transaction_id' AS transaction_id,
         p.amount AS paid_amount,
-        p.payment_method,
+        to_jsonb(p)->>'payment_method' AS payment_method,
         p.paid_at,
         cs.energy_kwh AS session_energy_kwh
       FROM reservations r
@@ -75,7 +77,7 @@ router.get("/api/reservations/:id/payment-details", requireAuth, async (req, res
       JOIN connector_types ct ON c.connector_type_id = ct.connector_type_id
       JOIN stations s ON c.station_id = s.station_id
       LEFT JOIN charging_sessions cs ON cs.reservation_id = r.reservation_id
-      LEFT JOIN payments p ON p.reservation_id = r.reservation_id AND UPPER(p.status) = 'SUCCESS'
+      LEFT JOIN payments p ON p.session_id = cs.session_id AND UPPER(p.status) = 'SUCCESS'
       WHERE r.reservation_id = $1;
     `;
 
@@ -106,6 +108,7 @@ router.get("/api/reservations/:id/payment-details", requireAuth, async (req, res
         slotEnd: row.slot_end,
         status: row.reservation_status,
         paymentStatus: row.payment_status,
+        checkinCode: String(row.payment_status).toUpperCase() === "PAID" ? row.checkin_code : null,
         createdAt: row.created_at,
         vehicle: {
           id: row.vehicle_id,
@@ -141,7 +144,7 @@ router.get("/api/reservations/:id/payment-details", requireAuth, async (req, res
     });
   } catch (err) {
     console.error("Fetch reservation payment details error:", err);
-    res.status(500).json({ ok: false, error: "Database error: " + err.message });
+    res.status(500).json({ ok: false, error: "Could not retrieve payment details from the database.", code: err.code || "DATABASE_QUERY_FAILED" });
   }
 });
 
@@ -158,10 +161,10 @@ router.post("/api/payments", requireAuth, async (req, res) => {
   }
 
   const methodUpper = String(paymentMethod || "CARD").toUpperCase();
-  if (!["CARD", "UPI"].includes(methodUpper)) {
+  if (!["DEMO", "CARD", "UPI"].includes(methodUpper)) {
     return res.status(400).json({
       ok: false,
-      error: "Invalid payment method. Only 'CARD' and 'UPI' are supported.",
+      error: "Invalid payment method. Use 'DEMO', 'CARD', or 'UPI'.",
     });
   }
 
@@ -318,16 +321,14 @@ router.post("/api/payments", requireAuth, async (req, res) => {
       `INSERT INTO charging_sessions (
          reservation_id, start_time, end_time, energy_kwh, tariff_applied, end_reason
        ) VALUES (
-         $1, $2, $3, $4, $5, 'PENDING_START'
+         $1, $2, NULL, 0, $3, 'PENDING_START'
        )
        ON CONFLICT (reservation_id) DO UPDATE
-       SET tariff_applied = EXCLUDED.tariff_applied
+       SET tariff_applied = COALESCE(charging_sessions.tariff_applied, EXCLUDED.tariff_applied)
        RETURNING session_id`,
       [
         resv.reservation_id,
         resv.slot_start,
-        resv.slot_end,
-        pricing.estimatedEnergyKwh,
         pricing.tariff,
       ]
     );
@@ -341,7 +342,9 @@ router.post("/api/payments", requireAuth, async (req, res) => {
          session_id, amount, status, paid_at, attempts, payment_method,
          transaction_id, booking_fee, charging_cost, reservation_id
        ) VALUES (
-         $1, $2, $8, CASE WHEN $8 = 'SUCCESS' THEN NOW() ELSE NULL END, 1, $3, $4, $5, $6, $7
+         $1, $2, $8::varchar(20),
+         CASE WHEN $8::varchar(20) = 'SUCCESS' THEN NOW() ELSE NULL END,
+         1, $3, $4, $5, $6, $7
        )
        ON CONFLICT (session_id) DO UPDATE
        SET amount = EXCLUDED.amount,
@@ -389,12 +392,28 @@ router.post("/api/payments", requireAuth, async (req, res) => {
       });
     }
 
-    // Update reservation payment status
-    await client.query(
+    // A successful payment must have a stored check-in code for operator arrival verification.
+    const checkinColumn = await client.query(
+      `SELECT EXISTS (
+         SELECT 1 FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'reservations'
+            AND column_name = 'checkin_code'
+       ) AS available`
+    );
+    if (!checkinColumn.rows[0]?.available) {
+      await client.query("ROLLBACK");
+      return res.status(500).json({
+        ok: false,
+        error: "Check-in code storage is not installed. Apply database migration 14_reservation_checkin_code.sql, then retry payment.",
+      });
+    }
+    const codeRes = await client.query(
       `UPDATE reservations
-       SET payment_status = 'PAID'
-       WHERE reservation_id = $1`,
-      [resv.reservation_id]
+       SET payment_status = 'PAID', checkin_code = COALESCE(checkin_code, $2)
+       WHERE reservation_id = $1
+       RETURNING checkin_code`,
+      [resv.reservation_id, String(randomInt(0, 1_000_000)).padStart(6, "0")]
     );
 
     // Insert notification: Payment Successful
@@ -463,6 +482,7 @@ router.post("/api/payments", requireAuth, async (req, res) => {
         slotEnd: resv.slot_end,
         vehicleRegNo: resv.registration_no,
         paymentStatus: "PAID",
+        checkinCode: codeRes.rows[0].checkin_code,
       },
     });
   } catch (err) {
@@ -498,10 +518,10 @@ router.post("/api/payments", requireAuth, async (req, res) => {
 // Checks current payment status of a reservation
 // -------------------------------------------------------------
 router.get("/api/reservations/:id/payment-status", requireAuth, async (req, res) => {
-  const reservationId = parseInt(req.params.id, 10);
+  const reservationId = Number(req.params.id);
   const userId = req.user.userId;
 
-  if (isNaN(reservationId)) {
+  if (!Number.isSafeInteger(reservationId) || reservationId <= 0) {
     return res.status(400).json({ ok: false, error: "Invalid reservation ID." });
   }
 
@@ -512,14 +532,15 @@ router.get("/api/reservations/:id/payment-status", requireAuth, async (req, res)
         r.booking_code,
         r.payment_status,
         p.payment_id,
-        p.transaction_id,
+        to_jsonb(p)->>'transaction_id' AS transaction_id,
         p.amount,
         p.status AS payment_record_status,
         p.paid_at,
-        p.payment_method
+        to_jsonb(p)->>'payment_method' AS payment_method
       FROM reservations r
       JOIN vehicles v ON r.vehicle_id = v.vehicle_id
-      LEFT JOIN payments p ON p.reservation_id = r.reservation_id AND UPPER(p.status) = 'SUCCESS'
+      LEFT JOIN charging_sessions cs ON cs.reservation_id = r.reservation_id
+      LEFT JOIN payments p ON p.session_id = cs.session_id AND UPPER(p.status) = 'SUCCESS'
       WHERE r.reservation_id = $1 AND v.user_id = $2;
     `;
 

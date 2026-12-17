@@ -1,0 +1,112 @@
+.slot-legend-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+}
+
+.slot-legend-available { background: #f8fafc; border-color: #94a3b8; }
+.slot-legend-selected { background: #047857; }
+.slot-legend-occupied { background: #475569; }
+.slot-legend-unavailable { background: #e2e8f0; border-color: #cbd5e1; }
+.slot-legend-grace { background: #fef3c7; border-color: #d97706; }
+
+.slot-calendar-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 16px 0 12px;
+  padding: 16px 18px;
+  border: 1px solid #dbe3ee;
+  border-radius: 12px;
+  background: linear-gradient(120deg, #f8fafc, #eef5fb);
+}
+
+.slot-calendar-eyebrow { color: #64748b; font-size: 0.68rem; font-weight: 800; letter-spacing: 0.09em; }
+.slot-calendar-title { margin: 3px 0; color: #0f172a; font-weight: 750; }
+.slot-live-clock { color: #0f766e; font-size: 0.84rem; font-variant-numeric: tabular-nums; font-weight: 650; }
+.slot-date-controls { display: flex; align-items: center; gap: 8px; }
+.slot-date-controls input { min-width: 155px; }
+.slot-picker-heading { margin: 18px 0 10px; color: #183b32; font-size: 1rem; font-weight: 750; }
+.slot-legend { color: #334155; }
+
+.slot-day-timeline {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  max-height: 440px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 2px 10px;
+}
+
+.slot-time-row {
+  min-width: 0;
+}
+
+.slot-time-button {
+  display: flex;
+  min-height: 68px;
+  width: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 9px 10px;
+  border: 1px solid #d2d8de;
+  border-radius: 10px;
+  background: linear-gradient(145deg, #f7f8f9, #e8ebed);
+  color: #0f172a;
+  text-align: center;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+}
+
+.slot-time-button:not(:disabled):hover { background: #effaf5; border-color: #059669; transform: translateY(-1px); }
+.slot-time-button:focus-visible { outline: 3px solid #0ea5e9; outline-offset: 2px; }
+.slot-time-range { font-size: 0.82rem; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.slot-time-status { font-size: 0.82rem; }
+.slot-state-selected { background: linear-gradient(145deg, #0e9f6e, #047857); border-color: #047857; color: white; box-shadow: 0 4px 10px rgb(4 120 87 / 22%); }
+.slot-state-selected:not(:disabled):hover { background: linear-gradient(145deg, #0b8e62, #065f46); }
+.slot-state-grace { background: linear-gradient(145deg, #fffbeb, #fef3c7); border-color: #d97706; color: #78350f; }
+.slot-state-grace:not(:disabled):hover { background: #fef3c7; }
+.slot-state-occupied { background: #475569; border-color: #475569; color: white; cursor: not-allowed; opacity: 0.82; }
+.slot-state-unavailable { background: #e2e8f0; border-color: #cbd5e1; color: #64748b; cursor: not-allowed; }
+.slot-selection-summary { min-height: 42px; padding: 10px 12px; border-radius: 8px; background: #f1f5f9; color: #334155; font-size: 0.9rem; }
+
+.slot-current-time-marker {
+  position: absolute;
+  z-index: 4;
+  right: 0;
+  left: 64px;
+  height: 2px;
+  background: #ef4444;
+  pointer-events: none;
+}
+
+.slot-current-time-marker span {
+  position: absolute;
+  top: -4px;
+  left: -5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 0 2px white;
+}
+
+@media (max-width: 575.98px) {
+  .slot-calendar-toolbar { align-items: flex-start; flex-direction: column; padding: 14px; }
+  .slot-date-controls { width: 100%; }
+  .slot-date-controls input { flex: 1; min-width: 0; }
+  .slot-day-timeline { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+  .slot-time-button { min-height: 62px; padding: 7px 8px; }
+  .slot-time-status { font-size: 0.75rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slot-time-button { transition: none; }
+}

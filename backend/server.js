@@ -4,10 +4,8 @@ import http from "http";
 import cors from "cors";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
-import { requireAuth } from "./middleware/auth.js";
 import "dotenv/config";
 import { pool } from "./db.js";
-import * as crypto from "crypto";
 import meVehiclesRouter from "./routes/meVehicles.js";
 import stationsRouter from "./routes/stations.js";
 import reservationsRouter from "./routes/reservations.js";
@@ -25,6 +23,7 @@ import { validateIndianVehicleNumber } from "./utils/vehicleValidation.js";
 import { validateEmail } from "./utils/authValidation.js";
 import osEngineRouter from "./routes/osEngine.js";
 import { createOsEngine } from "./os-engine/engine.js";
+import { verifyPassword } from "./utils/passwords.js";
 const app = express();
 // expose pool to routers via app.locals
 app.locals.pool = pool;
@@ -53,18 +52,8 @@ async function hashPassword(password) {
     return hash;
 }
 
-export async function verifyPassword(password, storedHash) {
-    if (!storedHash) return false;
-    if (storedHash.includes(":")) {
-        const [salt, originalHash] = storedHash.split(":");
-        const hash = crypto.pbkdf2Sync(password, salt, 1000, 64, "sha512").toString("hex");
-        return hash === originalHash;
-    }
-    return await bcrypt.compare(password, storedHash);
-}
-
 // Data endpoint (station and network stats)
-app.get("/api/data", requireAuth, async (req, res) => {
+app.get("/api/data", async (req, res) => {
     try {
         const r = await pool.query("SELECT COUNT(*) AS stations FROM stations");
         res.json({ ok: true, stations: Number(r.rows[0].stations) });
@@ -110,13 +99,12 @@ app.post("/api/register", async (req, res) => {
 
     if (!name?.trim()) return res.status(400).json({ ok: false, error: "Full name is required." });
 
-    // Email validation & canonicalization (Gmail-specific & General provider rules)
+    // Validate and normalize the supplied email address.
     const emailValidation = validateEmail(email);
     if (!emailValidation.valid) {
         return res.status(400).json({ ok: false, error: emailValidation.error });
     }
     const cleanEmail = emailValidation.normalized;
-    const canonicalEmail = emailValidation.canonical;
 
     // Password validation: minimum 8 characters, at least one uppercase letter, one digit, and one special character
     const passwordRegex = /^(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
@@ -139,8 +127,8 @@ app.post("/api/register", async (req, res) => {
     const client = await pool.connect();
     try {
         const emailCheck = await client.query(
-            "SELECT user_id FROM users WHERE canonical_email = $1 OR LOWER(email) = LOWER($2)",
-            [canonicalEmail, cleanEmail]
+            "SELECT user_id FROM users WHERE LOWER(email) = LOWER($1)",
+            [cleanEmail]
         );
         if (emailCheck.rows.length > 0) {
             return res.status(409).json({ ok: false, error: "An account with this email address already exists." });
@@ -171,10 +159,10 @@ app.post("/api/register", async (req, res) => {
         await client.query("BEGIN");
 
         const userInsert = await client.query(
-            `INSERT INTO users (name, email, canonical_email, password_hash, role)
-             VALUES ($1, $2, $3, $4, 'USER')
-             RETURNING user_id, name, email, canonical_email, role`,
-            [name.trim(), cleanEmail, canonicalEmail, passwordHash]
+            `INSERT INTO users (name, email, password_hash, role)
+             VALUES ($1, $2, $3, 'USER')
+             RETURNING user_id, name, email, role`,
+            [name.trim(), cleanEmail, passwordHash]
         );
         const newUser = userInsert.rows[0];
 
@@ -217,10 +205,8 @@ app.post("/api/register", async (req, res) => {
         await client.query("ROLLBACK");
         if (err.code === "23505") {
             if (
-                err.constraint === "users_canonical_email_unique" ||
                 err.constraint === "users_email_key" ||
-                err.detail?.includes("email") ||
-                err.detail?.includes("canonical_email")
+                err.detail?.includes("email")
             ) {
                 return res.status(409).json({ ok: false, error: "An account with this email address already exists." });
             }
@@ -248,15 +234,14 @@ app.post("/api/login", async (req, res) => {
         return res.status(400).json({ ok: false, error: emailValidation.error });
     }
     const cleanEmail = emailValidation.normalized;
-    const canonicalEmail = emailValidation.canonical;
 
     try {
         const result = await pool.query(
-            `SELECT user_id, name, email, canonical_email, password_hash, role 
+            `SELECT user_id, name, email, password_hash, role
              FROM users 
-             WHERE canonical_email = $1 OR LOWER(email) = LOWER($2)
+             WHERE LOWER(email) = LOWER($1)
              LIMIT 1`,
-            [canonicalEmail, cleanEmail]
+            [cleanEmail]
         );
 
         if (result.rows.length === 0) {
@@ -292,6 +277,15 @@ app.post("/api/login", async (req, res) => {
     }
 });
 
+// Keep malformed JSON requests as a readable API error instead of Express's
+// default HTML error page (the frontend expects JSON from /api routes).
+app.use((err, req, res, next) => {
+    if (err instanceof SyntaxError && err.status === 400 && Object.hasOwn(err, "body")) {
+        return res.status(400).json({ ok: false, error: "Request body must be valid JSON." });
+    }
+    return next(err);
+});
+
 const PORT = process.env.PORT || 5000;
 const server = http.createServer(app);
 initWebSocketServer(server);
@@ -310,6 +304,15 @@ async function shutdown() {
     await new Promise((resolve) => server.close(resolve));
     await Promise.allSettled([pool.end(), app.locals.osEngine.close()]);
 }
+
+process.on("unhandledRejection", (reason) => {
+    console.error("[Process] Unhandled promise rejection:", reason?.stack || reason);
+});
+
+process.on("uncaughtException", (error) => {
+    console.error("[Process] Uncaught exception:", error?.stack || error);
+    shutdown().finally(() => process.exit(1));
+});
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
     process.once(signal, () => {

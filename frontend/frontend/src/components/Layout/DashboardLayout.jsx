@@ -9,11 +9,10 @@ const TITLES = {
   '/stations': 'Find a charging station',
   '/my-bookings': 'My bookings',
   '/vehicles': 'My vehicles',
-  '/payments': 'Payments & transactions',
+  '/payments': 'Payment history',
   '/charging-history': 'Charging history',
   '/notifications': 'Notifications',
   '/profile': 'My profile',
-  '/settings': 'Settings',
   '/operator': 'Operator control',
   '/os-engine': 'OS Engine Lab',
 };
@@ -28,6 +27,7 @@ export default function DashboardLayout({ children }) {
       return {};
     }
   })();
+  const operatorView = ['OPERATOR', 'ADMIN'].includes(String(user?.role || '').toUpperCase());
 
   return (
     <div className="dashboard-root">
@@ -45,10 +45,10 @@ export default function DashboardLayout({ children }) {
             </div>
           </div>
           <div className="dashboard-actions">
-            <Link to="/booking" className="dashboard-book-button">
+            {!operatorView && <Link to="/booking" className="dashboard-book-button">
               <i className="bi bi-plus-lg" aria-hidden="true" />
               <span>Book a charger</span>
-            </Link>
+            </Link>}
             <NotificationCenter />
             {user?.name && (
               <div className="dashboard-user">

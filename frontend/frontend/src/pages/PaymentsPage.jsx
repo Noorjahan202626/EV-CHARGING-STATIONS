@@ -23,8 +23,8 @@ export default function PaymentsPage() {
   return (
     <DashboardLayout>
       <div style={{ maxWidth: "900px" }}>
-        <h4 style={{ fontWeight: 700, color: "#1a3a2a", marginBottom: "6px" }}>Payments & Transactions</h4>
-        <p style={{ color: "#888", fontSize: "0.875rem", marginBottom: "24px" }}>Your recent payment history</p>
+        <h4 style={{ fontWeight: 700, color: "#1a3a2a", marginBottom: "6px" }}>Payment History</h4>
+        <p style={{ color: "#888", fontSize: "0.875rem", marginBottom: "24px" }}>Completed and attempted payments for your bookings</p>
 
         {loading ? (
           <div className="text-center py-5"><div className="spinner-border" style={{ color: "#0F8A5F" }}></div></div>

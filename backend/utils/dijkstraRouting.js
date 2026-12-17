@@ -5,6 +5,9 @@ const OVERPASS_ENDPOINTS = [
   "https://overpass.kumi.systems/api/interpreter",
 ];
 const routeCache = new Map();
+const inFlightRoutes = new Map();
+const ROUTING_RETRY_LIMIT = 2;
+const ROUTING_BACKOFF_BASE_MS = 150;
 
 function toCoordinate(value, name) {
   const lat = Number(Array.isArray(value) ? value[0] : value?.lat ?? value?.latitude);
@@ -24,26 +27,49 @@ function haversineKm([lat1, lng1], [lat2, lng2]) {
   return 2 * EARTH_RADIUS_KM * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 9000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(url, { ...options, signal: controller.signal });
-    if (!response.ok) throw new Error(`Routing data service returned HTTP ${response.status}.`);
-    return await response.json();
-  } finally {
-    clearTimeout(timer);
-  }
+function retryDelay(response, retryIndex) {
+  const retryAfter = response?.headers?.get?.("retry-after");
+  const retryAfterSeconds = Number(retryAfter);
+  if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds >= 0) return Math.min(2000, retryAfterSeconds * 1000);
+  const retryAfterDate = retryAfter ? Date.parse(retryAfter) : NaN;
+  if (Number.isFinite(retryAfterDate)) return Math.min(2000, Math.max(0, retryAfterDate - Date.now()));
+  return ROUTING_BACKOFF_BASE_MS * (2 ** retryIndex);
 }
 
-function sampleLine(coords, maxPoints = 80) {
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 9000) {
+  let lastError;
+  for (let attempt = 0; attempt < ROUTING_RETRY_LIMIT; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response;
+    try {
+      response = await fetch(url, { ...options, signal: controller.signal });
+      if (!response.ok) {
+        const error = new Error(`Routing data service returned HTTP ${response.status}.`);
+        error.status = response.status;
+        throw error;
+      }
+      return await response.json();
+    } catch (error) {
+      lastError = error;
+      const retryable = !error.status || error.status === 429 || error.status >= 500;
+      if (!retryable || attempt + 1 >= ROUTING_RETRY_LIMIT) break;
+      await new Promise((resolve) => setTimeout(resolve, retryDelay(response, attempt)));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastError || new Error("Routing data service request failed.");
+}
+
+function sampleLine(coords, maxPoints = 24) {
   if (!coords.length) return [];
   const cumulative = [0];
   for (let index = 1; index < coords.length; index++) {
     cumulative[index] = cumulative[index - 1] + haversineKm(coords[index - 1], coords[index]);
   }
   const totalKm = cumulative.at(-1) || 0;
-  const sampleCount = Math.min(maxPoints, Math.max(2, Math.ceil(totalKm / 0.85) + 1));
+  const sampleCount = Math.min(maxPoints, Math.max(2, Math.ceil(totalKm / 2.5) + 1));
   if (coords.length <= sampleCount) return coords;
   const sampled = [];
   let cursor = 0;
@@ -68,14 +94,24 @@ async function getCorridorSamples(origin, destination) {
   const url = `https://router.project-osrm.org/route/v1/driving/${origin[1]},${origin[0]};${destination[1]},${destination[0]}?overview=full&geometries=geojson&steps=false`;
   try {
     const data = await fetchJsonWithTimeout(url, {}, 6500);
-    const coordinates = data.routes?.[0]?.geometry?.coordinates;
-    if (data.code === "Ok" && Array.isArray(coordinates) && coordinates.length > 1) {
-      return coordinates.map(([lng, lat]) => [Number(lat), Number(lng)]);
+    const route = data.routes?.[0];
+    const coordinates = route?.geometry?.coordinates;
+    if (data.code === "Ok" && Array.isArray(coordinates) && coordinates.length > 1
+        && Number.isFinite(route.distance) && Number.isFinite(route.duration)) {
+      const roadCoordinates = coordinates.map(([lng, lat]) => [Number(lat), Number(lng)]);
+      return {
+        coordinates: roadCoordinates,
+        osrmRoute: {
+          coordinates: roadCoordinates,
+          distanceKm: route.distance / 1000,
+          durationMinutes: route.duration / 60,
+        },
+      };
     }
   } catch {
     // The graph query below can still find a road route from a direct corridor.
   }
-  return interpolateLine(origin, destination);
+  return { coordinates: interpolateLine(origin, destination), osrmRoute: null };
 }
 
 function makeOverpassQuery(samples) {
@@ -240,56 +276,113 @@ function shortestPath(graph, startId, targetId) {
   return { distanceKm: distances.get(targetId), durationMinutes: durations.get(targetId) || 0, path, roads };
 }
 
+async function calculateRoadRoute(origin, destination) {
+  const corridor = await getCorridorSamples(origin, destination);
+  try {
+    const samples = sampleLine(corridor.coordinates);
+    const ways = await fetchRoadWays(samples);
+    const graph = buildRoadGraph(ways);
+    const startSnap = nearestNode(graph, origin);
+    const targetSnap = nearestNode(graph, destination);
+    if (!startSnap || !targetSnap || startSnap.distanceKm > 1 || targetSnap.distanceKm > 1) {
+      throw new Error("Could not connect the origin and station to nearby drivable OSM roads.");
+    }
+
+    const result = shortestPath(graph, startSnap.id, targetSnap.id);
+    if (!result) throw new Error("No connected road path was found between your location and this station.");
+    const coordinates = [origin, ...result.path.map((id) => graph.nodes.get(id).coordinate), destination]
+      .filter((coordinate, index, all) => index === 0 || coordinate[0] !== all[index - 1][0] || coordinate[1] !== all[index - 1][1]);
+    const accessDistance = startSnap.distanceKm + targetSnap.distanceKm;
+    const distanceKm = result.distanceKm + accessDistance;
+    const durationMinutes = result.durationMinutes + accessDistance / 25 * 60;
+    const roads = result.roads.reduce((segments, road) => {
+      const previous = segments[segments.length - 1];
+      if (previous?.name === road.name) {
+        previous.distanceKm += road.distanceKm;
+        previous.durationMinutes += road.durationMinutes;
+      } else {
+        segments.push({ ...road });
+      }
+      return segments;
+    }, []).map((road) => ({
+      ...road,
+      distanceKm: Math.round(road.distanceKm * 100) / 100,
+      durationMinutes: Math.round(road.durationMinutes),
+    }));
+
+    return {
+      reachable: true,
+      algorithm: "Dijkstra",
+      source: "OpenStreetMap road graph",
+      distanceKm: Math.round(distanceKm * 100) / 100,
+      durationMinutes: Math.round(durationMinutes),
+      coordinates,
+      pathNodes: result.path,
+      roads,
+    };
+  } catch (error) {
+    if (!corridor.osrmRoute) throw error;
+    return {
+      reachable: true,
+      fallback: true,
+      roadFallback: true,
+      algorithm: "OSRM driving route",
+      source: "OSRM road geometry",
+      warning: `The Dijkstra road graph was unavailable (${error.message}); showing the OSRM driving route.`,
+      ...corridor.osrmRoute,
+      pathNodes: [],
+      roads: [],
+    };
+  }
+}
+
+function createHaversineFallback(origin, destination, reason) {
+  const distanceKm = haversineKm(origin, destination);
+  return {
+    reachable: true,
+    fallback: true,
+    algorithm: "Haversine estimate",
+    source: "Local straight-line fallback (not a road route)",
+    warning: `Road routing is unavailable: ${reason}`,
+    distanceKm: Math.round(distanceKm * 100) / 100,
+    durationMinutes: Math.round(distanceKm / 25 * 60),
+    coordinates: interpolateLine(origin, destination),
+    pathNodes: [],
+    roads: [],
+  };
+}
+
 export async function calculateDijkstraRoute(originValue, destinationValue) {
   const origin = toCoordinate(originValue, "origin");
   const destination = toCoordinate(destinationValue, "destination");
   const cacheKey = [...origin, ...destination].map((coordinate) => coordinate.toFixed(5)).join(":");
+  const now = Date.now();
   const cached = routeCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) return cached.route;
-  const samples = sampleLine(await getCorridorSamples(origin, destination));
-  const ways = await fetchRoadWays(samples);
-  const graph = buildRoadGraph(ways);
-  const startSnap = nearestNode(graph, origin);
-  const targetSnap = nearestNode(graph, destination);
-  if (!startSnap || !targetSnap || startSnap.distanceKm > 1 || targetSnap.distanceKm > 1) {
-    throw new Error("Could not connect the origin and station to nearby drivable OSM roads.");
-  }
+  if (cached && cached.expiresAt > now) return cached.route;
+  if (cached) routeCache.delete(cacheKey);
+  const pending = inFlightRoutes.get(cacheKey);
+  if (pending) return pending;
 
-  const result = shortestPath(graph, startSnap.id, targetSnap.id);
-  if (!result) throw new Error("No connected road path was found between your location and this station.");
-  const coordinates = [origin, ...result.path.map((id) => graph.nodes.get(id).coordinate), destination]
-    .filter((coordinate, index, all) => index === 0 || coordinate[0] !== all[index - 1][0] || coordinate[1] !== all[index - 1][1]);
-  const accessDistance = startSnap.distanceKm + targetSnap.distanceKm;
-  const distanceKm = result.distanceKm + accessDistance;
-  const durationMinutes = result.durationMinutes + accessDistance / 25 * 60;
-  const roads = result.roads.reduce((segments, road) => {
-    const previous = segments[segments.length - 1];
-    if (previous?.name === road.name) {
-      previous.distanceKm += road.distanceKm;
-      previous.durationMinutes += road.durationMinutes;
-    } else {
-      segments.push({ ...road });
+  const routePromise = (async () => {
+    let route;
+    try {
+      route = await calculateRoadRoute(origin, destination);
+    } catch (error) {
+      route = createHaversineFallback(origin, destination, error.message);
     }
-    return segments;
-  }, []).map((road) => ({
-    ...road,
-    distanceKm: Math.round(road.distanceKm * 100) / 100,
-    durationMinutes: Math.round(road.durationMinutes),
-  }));
-
-  const route = {
-    reachable: true,
-    algorithm: "Dijkstra",
-    source: "OpenStreetMap road graph",
-    distanceKm: Math.round(distanceKm * 100) / 100,
-    durationMinutes: Math.round(durationMinutes),
-    coordinates,
-    pathNodes: result.path,
-    roads,
-  };
-  routeCache.set(cacheKey, { route, expiresAt: Date.now() + 5 * 60 * 1000 });
-  if (routeCache.size > 100) routeCache.delete(routeCache.keys().next().value);
-  return route;
+    routeCache.set(cacheKey, {
+      route,
+      expiresAt: Date.now() + (route.fallback ? 60_000 : 5 * 60_000),
+    });
+    if (routeCache.size > 100) routeCache.delete(routeCache.keys().next().value);
+    return route;
+  })();
+  inFlightRoutes.set(cacheKey, routePromise);
+  try {
+    return await routePromise;
+  } finally {
+    if (inFlightRoutes.get(cacheKey) === routePromise) inFlightRoutes.delete(cacheKey);
+  }
 }
 
 export async function calculateDijkstraRoutes(origin, destinations = []) {

@@ -1,5 +1,5 @@
 // src/components/Map/NearbyDistance.jsx
-import React, { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { haversineKm, fmtDistance } from "./mapUtils";
 
 /**
@@ -48,7 +48,7 @@ function normalizeLocation(loc) {
   return Number.isFinite(lat) && Number.isFinite(lng) ? [lat, lng] : null;
 }
 
-export default function NearbyDistance({ stations, userLocation, radiusKm, onStationSelect, selectedStationId }) {
+export default function NearbyDistance({ stations, userLocation, radiusKm, onStationSelect, selectedStationId, prioritizeCompatibility = false }) {
   const [displayLimit, setDisplayLimit] = useState(PAGE_SIZE);
   const [sortBy, setSortBy] = useState("distance"); // distance | available | wait | load
 
@@ -64,10 +64,12 @@ export default function NearbyDistance({ stations, userLocation, radiusKm, onSta
     const origin = normalizeLocation(userLocation);
     const radius = Number(radiusKm);
 
-    if (!Array.isArray(stations) || !stations.length || !origin) {
+    if (!Array.isArray(stations) || !stations.length) {
       if (DEBUG) console.warn("Skipping: missing stations or invalid userLocation", { stations, origin });
       return [];
     }
+
+    if (!origin) return stations.map((station) => ({ ...station, _pos: getStationPosition(station), _distKm: null }));
 
     const all = stations.map((s) => {
       const pos = getStationPosition(s);
@@ -78,6 +80,8 @@ export default function NearbyDistance({ stations, userLocation, radiusKm, onSta
     return all
       .filter((s) => s._pos && s._distKm <= radius) // valid coords + inside radius
       .sort((a, b) => {
+        if (prioritizeCompatibility && a.vehicleCompatible !== b.vehicleCompatible) return a.vehicleCompatible ? -1 : 1;
+        if (prioritizeCompatibility) return a._distKm - b._distKm;
         if (sortBy === "available") {
           const diff = (Number(b.availableChargers) || 0) - (Number(a.availableChargers) || 0);
           return diff !== 0 ? diff : a._distKm - b._distKm;
@@ -92,7 +96,7 @@ export default function NearbyDistance({ stations, userLocation, radiusKm, onSta
         }
         return a._distKm - b._distKm;
       });
-  }, [stations, userLocation, radiusKm, sortBy]);
+  }, [stations, userLocation, radiusKm, sortBy, prioritizeCompatibility]);
 
   // Track co-located stations sharing coordinates
   const { uniqueLocationsCount, coLocatedKeys } = useMemo(() => {
@@ -123,9 +127,9 @@ export default function NearbyDistance({ stations, userLocation, radiusKm, onSta
     <div className="card shadow-sm border-0 mt-3" style={{ borderRadius: "10px", overflow: "hidden" }}>
       <div className="card-header bg-white py-3 border-bottom d-flex justify-content-between align-items-center flex-wrap gap-2">
         <h5 className="mb-0 fw-bold text-dark" style={{ fontSize: "1.05rem" }}>
-          Nearby Stations within {fmtDistance(Number(radiusKm) || 0)}
+          {normalizeLocation(userLocation) ? `Nearby Stations within ${fmtDistance(Number(radiusKm) || 0)}` : "Stations · location unavailable"}
           <span className="text-muted fw-normal ms-2 small">
-            ({normalizeLocation(userLocation) ? `${nearby.length} total` : "Waiting for location..."})
+            ({normalizeLocation(userLocation) ? `${nearby.length} total` : `${nearby.length} stations · distances unavailable`})
           </span>
         </h5>
         <div className="d-flex align-items-center gap-2 flex-wrap">
@@ -160,7 +164,7 @@ export default function NearbyDistance({ stations, userLocation, radiusKm, onSta
       )}
 
       <ul className="list-group list-group-flush">
-        {!normalizeLocation(userLocation) ? (
+          {!normalizeLocation(userLocation) && nearby.length === 0 ? (
           <li className="list-group-item text-muted py-4 text-center">
             <div className="spinner-border spinner-border-sm text-primary me-2" role="status"></div>
             Waiting for your location... Please enable location permissions in your browser.
@@ -182,6 +186,11 @@ export default function NearbyDistance({ stations, userLocation, radiusKm, onSta
               <div>
                 <div className="d-flex align-items-center flex-wrap gap-1">
                   <strong className="text-dark">{st.name}</strong>
+                  {typeof st.vehicleCompatible === "boolean" && (
+                    <span className={`badge small ${st.vehicleCompatible ? "bg-success" : "bg-secondary"}`}>
+                      {st.vehicleCompatibilityReason}
+                    </span>
+                  )}
                   {isCoLocated && (
                     <span className="badge bg-light text-secondary border small">
                       Shared site
@@ -222,7 +231,7 @@ export default function NearbyDistance({ stations, userLocation, radiusKm, onSta
                 )}
               </div>
               <span className="badge bg-primary rounded-pill px-3 py-2">
-                {fmtDistance(st._distKm)}
+                {Number.isFinite(st._distKm) ? fmtDistance(st._distKm) : "Distance unavailable"}
               </span>
             </li>
           );
